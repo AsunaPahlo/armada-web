@@ -6,12 +6,18 @@ class FakeIo:
     """Records what the relay emits and which sids it disconnects."""
 
     def __init__(self):
-        self.sent = []          # (sid, event, payload)
+        self.sent = []          # (sid, event, payload without 'seq')
+        self.seqs = []          # (sid, event, seq or None) in emit order
         self.dropped = []       # sids disconnected by the relay
         self.relay = None
 
     def emit(self, sid, event, payload):
+        payload = dict(payload)
+        self.seqs.append((sid, event, payload.pop('seq', None)))
         self.sent.append((sid, event, payload))
+
+    def seq_of(self, sid):
+        return [seq for s, _, seq in self.seqs if s == sid]
 
     def disconnect(self, sid):
         self.dropped.append(sid)
@@ -27,6 +33,7 @@ class FakeIo:
 
     def clear(self):
         self.sent.clear()
+        self.seqs.clear()
 
 
 class Clock:

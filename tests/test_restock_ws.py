@@ -17,8 +17,18 @@ def client_for(app):
     return socketio.test_client(app, namespace=NS)
 
 
+def raw_received(client):
+    return client.get_received(NS)
+
+
 def received(client, event=None):
-    return [r for r in client.get_received(NS) if event is None or r['name'] == event]
+    """What the client received, with the per-connection `seq` stripped (test_seq_over_socketio checks it)."""
+    out = []
+    for r in raw_received(client):
+        if event is None or r['name'] == event:
+            args = [{k: v for k, v in a.items() if k != 'seq'} if isinstance(a, dict) else a for a in r['args']]
+            out.append({**r, 'args': args})
+    return out
 
 
 def test_connection_refused_when_feature_disabled(app, keys):
@@ -72,3 +82,14 @@ def test_distributor_and_worker_order_result_round_trip_over_socketio(enabled, k
     assert relay.job is None
     presence = [r['args'][0]['body'] for r in received(worker, 'msg')]
     assert presence == [{'type': 'distributor_presence', 'online': False}]
+
+
+def test_seq_over_socketio_numbers_every_event_in_order(enabled, keys):
+    worker = client_for(enabled)
+    worker.emit('auth', {'key': keys['worker']}, namespace=NS)
+    dist = client_for(enabled)
+    dist.emit('auth', {'key': keys['dist']}, namespace=NS)
+    got = [(r['name'], r['args'][0].get('seq')) for r in raw_received(worker)]
+    assert got == [('auth_ok', 1), ('msg', 2), ('msg', 3)]
+    seqs = [r['args'][0].get('seq') for r in raw_received(dist)]
+    assert seqs == list(range(1, len(seqs) + 1)) and len(seqs) >= 2

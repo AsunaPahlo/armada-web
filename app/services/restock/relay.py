@@ -37,6 +37,7 @@ class Connection:
     role: str = ''
     account: str = ''
     external: bool = False
+    seq: int = 0               # last `seq` sent to this connection (every server->client event is numbered)
 
     @property
     def authed(self):
@@ -88,7 +89,7 @@ def _valid_characters(characters):
 class RestockRelay:
 
     def __init__(self, emit, disconnect, accounts, settings, limiter, clock=time.monotonic):
-        self._emit = emit
+        self._raw_emit = emit
         self._disconnect = disconnect
         self.accounts = accounts
         self.settings = settings
@@ -161,6 +162,18 @@ class RestockRelay:
         key = (RestockKey.query.filter_by(role='distributor', revoked_at=None)
                .order_by(RestockKey.created_at.desc(), RestockKey.id.desc()).first())
         return key.account if key else None
+
+    def _emit(self, sid, event, payload):
+        """
+        Every event to a client goes through here and carries `seq`: a per-connection counter from 1, so the
+        client can apply events in the order they were sent whatever its Socket.IO library does. The counter
+        lives on the Connection, so it restarts for a new sid and goes away on disconnect.
+        """
+        conn = self._conns.get(sid)
+        if conn is not None:
+            conn.seq += 1
+            payload = {**payload, 'seq': conn.seq}
+        self._raw_emit(sid, event, payload)
 
     # --- connection lifecycle ---
 
