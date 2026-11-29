@@ -92,6 +92,9 @@ def create_app(config_name=None):
     app.register_blueprint(reports_bp, url_prefix='/reports')
     app.register_blueprint(credits_bp, url_prefix='/credits')
 
+    from app.routes.restock import restock_bp
+    app.register_blueprint(restock_bp, url_prefix='/restock')
+
     # Create database tables
     with app.app_context():
         # Import models to ensure tables are created

@@ -355,6 +355,11 @@
                             <li><a class="dropdown-item" href="{{ url_for('auth.change_password') }}">
                                 <i class="bi bi-key"></i> Change Password
                             </a></li>
+                            {% if current_user.is_admin and config.RESTOCK_ENABLED %}
+                            <li><a class="dropdown-item" href="{{ url_for('restock.keys') }}">
+                                <i class="bi bi-shield-lock"></i> Restock Keys
+                            </a></li>
+                            {% endif %}
                             <li><hr class="dropdown-divider"></li>
                             <li><a class="dropdown-item" href="{{ url_for('auth.logout') }}">
                                 <i class="bi bi-box-arrow-right"></i> Logout

@@ -1,0 +1,169 @@
+{% extends "base.html" %}
+
+{% block title %}Restock Keys{% endblock %}
+
+{% block content %}
+<meta name="csrf-token" content="{{ csrf_token() }}">
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <h2><i class="bi bi-shield-lock"></i> Restock Keys</h2>
+</div>
+
+<div class="row">
+    <div class="col-lg-4 mb-4">
+        <div class="card">
+            <div class="card-header">
+                <h5 class="mb-0"><i class="bi bi-plus-circle"></i> Create Key</h5>
+            </div>
+            <div class="card-body">
+                <form id="create-key-form">
+                    <div class="mb-3">
+                        <label for="key-name" class="form-label">Name</label>
+                        <input type="text" class="form-control" id="key-name" required maxlength="100"
+                               placeholder="e.g., Main worker, Friend's PC">
+                    </div>
+                    <div class="mb-3">
+                        <label for="key-role" class="form-label">Role</label>
+                        <select class="form-select" id="key-role">
+                            {% for role in roles %}<option value="{{ role }}">{{ role|capitalize }}</option>{% endfor %}
+                        </select>
+                    </div>
+                    <div class="mb-3" id="account-group">
+                        <label for="key-account" class="form-label">Account nickname</label>
+                        <input type="text" class="form-control" id="key-account" maxlength="100"
+                               placeholder="As named in the launcher's config">
+                        <small class="text-muted">The account this client runs. Workers and the distributor need one.</small>
+                    </div>
+                    <div class="form-check mb-3" id="external-group">
+                        <input class="form-check-input" type="checkbox" id="key-external">
+                        <label class="form-check-label" for="key-external">External account (a friend's)</label>
+                        <div><small class="text-muted">Only restocked when ticked for a manual run; never a supplier;
+                            never in scheduled runs.</small></div>
+                    </div>
+                    <div class="alert alert-danger d-none" id="create-error"></div>
+                    <button type="submit" class="btn btn-primary w-100"><i class="bi bi-plus"></i> Create Key</button>
+                </form>
+            </div>
+        </div>
+        <div class="card mt-3">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-info-circle"></i> Connecting</h5></div>
+            <div class="card-body small text-muted">
+                <p class="mb-2">Each Quartermaster client (the launcher, the distributor's plugin and each worker plugin)
+                    needs its own key. The key decides the client's role and account.</p>
+                <p class="mb-2">Server URL for the clients:
+                    <code>{{ public_url or '(set ARMADA_PUBLIC_URL)' }}</code></p>
+                <p class="mb-0">Clients only accept <code>https://</code> / <code>wss://</code> URLs, except to localhost.</p>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-8">
+        <div class="card">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-list-ul"></i> Keys</h5></div>
+            <div class="card-body p-0">
+                <table class="table table-dark table-hover mb-0">
+                    <thead>
+                    <tr><th>Name</th><th>Role</th><th>Account</th><th>Created</th><th>Last used</th><th>Status</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                    {% for key in keys %}
+                    <tr>
+                        <td>{{ key.name }}</td>
+                        <td>{{ key.role|capitalize }}</td>
+                        <td>{{ key.account or '—' }}{% if key.external %} <span class="badge bg-info">external</span>{% endif %}</td>
+                        <td class="small">{{ key.created_at.strftime('%Y-%m-%d') if key.created_at else '' }}</td>
+                        <td class="small">{{ key.last_used_at.strftime('%Y-%m-%d %H:%M') if key.last_used_at else 'never' }}</td>
+                        <td>
+                            {% if key.revoked_at %}<span class="badge bg-secondary">revoked</span>
+                            {% elif (key.name, key.role, key.account) in live %}<span class="badge bg-success">connected</span>
+                            {% else %}<span class="badge bg-dark border">offline</span>{% endif %}
+                        </td>
+                        <td>
+                            {% if not key.revoked_at %}
+                            <button class="btn btn-sm btn-outline-danger" onclick="revokeKey({{ key.id }}, this)">Revoke</button>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="7" class="text-muted text-center py-4">No keys yet.</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="modal fade" id="newKeyModal" tabindex="-1" data-bs-backdrop="static">
+    <div class="modal-dialog">
+        <div class="modal-content bg-dark">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-check-circle text-success"></i> Key Created</h5>
+            </div>
+            <div class="modal-body">
+                <div class="alert alert-warning small">This key is shown only once. Copy it into the client's settings now.</div>
+                <div class="input-group">
+                    <input type="text" class="form-control font-monospace" id="modal-key-value" readonly>
+                    <button class="btn btn-outline-light" type="button" onclick="copyKey()"><i class="bi bi-clipboard"></i> Copy</button>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-primary" data-bs-dismiss="modal">I've copied the key</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+const csrf = document.querySelector('meta[name="csrf-token"]').content;
+
+function syncScopeFields() {
+    const role = document.getElementById('key-role').value;
+    document.getElementById('account-group').classList.toggle('d-none', role === 'launcher');
+    document.getElementById('external-group').classList.toggle('d-none', role !== 'worker');
+}
+document.getElementById('key-role').addEventListener('change', syncScopeFields);
+syncScopeFields();
+
+async function post(url, body) {
+    const resp = await fetch(url, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf},
+        body: JSON.stringify(body || {}),
+    });
+    return resp.json();
+}
+
+document.getElementById('create-key-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const role = document.getElementById('key-role').value;
+    const data = await post('/restock/keys', {
+        name: document.getElementById('key-name').value,
+        role: role,
+        account: role === 'launcher' ? '' : document.getElementById('key-account').value,
+        external: role === 'worker' && document.getElementById('key-external').checked,
+    });
+    const error = document.getElementById('create-error');
+    if (!data.success) {
+        error.textContent = data.message;
+        error.classList.remove('d-none');
+        return;
+    }
+    error.classList.add('d-none');
+    document.getElementById('modal-key-value').value = data.key.plaintext;
+    const modalEl = document.getElementById('newKeyModal');
+    modalEl.addEventListener('hidden.bs.modal', () => location.reload(), {once: true});
+    new bootstrap.Modal(modalEl).show();
+});
+
+function copyKey() {
+    navigator.clipboard.writeText(document.getElementById('modal-key-value').value);
+}
+
+async function revokeKey(id, button) {
+    if (!confirm('Revoke this key? Its client is disconnected now and cannot connect again.')) return;
+    button.disabled = true;
+    const data = await post(`/restock/keys/${id}/revoke`);
+    if (data.success) location.reload(); else { alert(data.message); button.disabled = false; }
+}
+</script>
+{% endblock %}
