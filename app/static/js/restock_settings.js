@@ -27,7 +27,8 @@
             this.dirty = false;
             this.message = document.getElementById('settings-message');
             this.filter = new RowFilter({account: 'filter-account', region: 'filter-region', search: 'filter-search',
-                                         tanks: 'filter-tanks', kits: 'filter-kits'}, () => this.renderRows());
+                                         tanks: 'filter-tanks', kits: 'filter-kits', nosubs: 'filter-nosubs'},
+                                        () => this.renderRows());
             const aetheryte = document.getElementById('aetheryte');
             aetheryte.addEventListener('change', () => {
                 document.getElementById('aetheryte-custom').classList.toggle('d-none', aetheryte.value !== 'custom');
@@ -98,7 +99,11 @@
             const kits = o.kits ?? this.globalTarget('kits');
             const level = (count, target) => target <= 0 || count >= target ? 'good'
                 : (2 * count >= target ? 'low' : 'critical');
+            // A row stays visible under "hide without submarines" if it is included or a supplier as saved or as
+            // ticked now, so unticking a box doesn't make the row vanish under the pointer.
             return {...row, targetTanks: tanks, targetKits: kits,
+                    included: row.included || this.included.has(row.cid),
+                    supplier: row.supplier || this.suppliers.has(row.cid),
                     tankLevel: level(row.ceruleum, tanks), kitLevel: level(row.repairKits, kits)};
         }
 

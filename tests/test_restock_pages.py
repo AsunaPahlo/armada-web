@@ -187,6 +187,12 @@ def test_restock_page_renders_with_script(admin, stocked):
     assert 'js/restock.js' in page and 'restock-table' in page
 
 
+@pytest.mark.parametrize('url', ['/restock/', '/restock/settings'])
+def test_pages_offer_hide_characters_without_submarines(admin, stocked, url):
+    page = admin.get(url).get_data(as_text=True)
+    assert 'id="filter-nosubs"' in page and 'Hide characters without submarines' in page
+
+
 def test_nav_entry_only_for_admin_when_enabled(client, app, db):
     _login(client)
     page = client.get('/', follow_redirects=True).get_data(as_text=True)

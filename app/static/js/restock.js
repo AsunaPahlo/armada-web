@@ -54,14 +54,25 @@
         el._hideTimer = setTimeout(() => el.classList.add('d-none'), 8000);
     }
 
+    const HIDE_NO_SUBS_KEY = 'restock.hideNoSubs';
+
     /**
-     * The filter bar shared by the Restock and Settings pages. ids: account, region, search, tanks, kits (element
-     * ids). onChange is called whenever a filter changes.
+     * The filter bar shared by the Restock and Settings pages. ids: account, region, search, tanks, kits, nosubs
+     * (element ids). onChange is called whenever a filter changes. The "hide characters without submarines"
+     * box is on by default and remembered in this browser.
      */
     class RowFilter {
         constructor(ids, onChange) {
             this.el = {};
             for (const [name, id] of Object.entries(ids)) this.el[name] = document.getElementById(id);
+            if (this.el.nosubs) {
+                let saved = null;
+                try { saved = localStorage.getItem(HIDE_NO_SUBS_KEY); } catch (e) { /* storage blocked */ }
+                this.el.nosubs.checked = saved === null ? true : saved === '1';
+                this.el.nosubs.addEventListener('change', () => {
+                    try { localStorage.setItem(HIDE_NO_SUBS_KEY, this.el.nosubs.checked ? '1' : '0'); } catch (e) { /* ignore */ }
+                });
+            }
             for (const el of Object.values(this.el)) {
                 if (el) el.addEventListener(el.type === 'search' ? 'input' : 'change', onChange);
             }
@@ -84,6 +95,8 @@
             const e = this.el;
             if (e.account && e.account.value && row.account !== e.account.value) return false;
             if (e.region && e.region.value && row.region !== e.region.value) return false;
+            // Characters without submarines are clutter unless they matter to a run (included or a supplier)
+            if (e.nosubs && e.nosubs.checked && !row.hasSubmarines && !row.included && !row.supplier) return false;
             if (e.tanks && e.tanks.checked && row.ceruleum >= row.targetTanks) return false;
             if (e.kits && e.kits.checked && row.repairKits >= row.targetKits) return false;
             const q = e.search ? e.search.value.trim().toLowerCase() : '';
@@ -107,7 +120,8 @@
             this.lastJobId = null;
             this.message = document.getElementById('restock-message');
             this.filter = new RowFilter({account: 'filter-account', region: 'filter-region', search: 'filter-search',
-                                         tanks: 'filter-tanks', kits: 'filter-kits'}, () => this.renderRows());
+                                         tanks: 'filter-tanks', kits: 'filter-kits', nosubs: 'filter-nosubs'},
+                                        () => this.renderRows());
             document.getElementById('btn-run').addEventListener('click', () => this.run());
             document.getElementById('btn-refresh').addEventListener('click', () => this.refresh(null));
             document.getElementById('btn-abort').addEventListener('click', () => this.abort());
