@@ -14,11 +14,23 @@ from app.decorators import admin_required
 from app.models.restock import ROLES, RestockKey, RestockRun, RestockScheduleEntry
 from app.routes.restock_ws import get_relay, get_restock_scheduler, get_runner
 from app.services.restock.relay import JobRejected
+from app.services.restock import selection
 from app.services.restock.selection import character_rows, select_included, supply_check
 from app.services.restock.settings import settings_error
 from app.utils.csrf import csrf_required
 
 restock_bp = Blueprint('restock', __name__)
+
+
+def _supplier_stock():
+    """FC credits and retainer kits per character from Armada's own plugin data; {} if that data is unavailable."""
+    try:
+        from app.services import get_fleet_manager
+        return selection.supplier_stock(get_fleet_manager())
+    except Exception:
+        from app.utils.logging import get_logger
+        get_logger('Restock').exception('Could not read supplier FC credits / retainer stock')
+        return {}
 
 
 @restock_bp.before_request
@@ -94,6 +106,7 @@ def index():
 def api_state():
     """Everything the Restock page shows. Content ids are strings."""
     relay, runner = get_relay(), get_runner()
+    stock = _supplier_stock()  # outside the relay lock: it reads the database and fleet data
     with relay.lock:
         rows, settings_stored = _rows(relay)
         text, busy = relay.status
@@ -108,7 +121,7 @@ def api_state():
             'starting': runner.busy,
             'accounts': _accounts(rows),
             'rows': [_page_row(r) for r in rows],
-            'supply': supply_check(rows, select_included(rows)),
+            'supply': supply_check(rows, select_included(rows), stock),
         }
     runs = RestockRun.query.order_by(RestockRun.ended_at.desc(), RestockRun.id.desc()).limit(RECENT_RUNS).all()
     state['runs'] = [_page_run(r) for r in runs]

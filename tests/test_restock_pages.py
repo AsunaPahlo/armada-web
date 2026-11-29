@@ -107,9 +107,27 @@ def test_state_api_contents(admin, stocked):
     assert data['online'] == {'distributor': False, 'launcher': False, 'workers': []}
     assert data['status'] == {'text': '', 'busy': False} and data['job'] is None
     # default selection: included, has subs, not supplier, not external -> 1 and BIG
-    assert data['supply'] == {'needTanks': 400, 'needKits': 400, 'supplierTanks': 9000, 'supplierKits': 4000}
+    assert data['supply'] == {'needTanks': 400, 'needKits': 400, 'supplierTanks': 9000, 'supplierKits': 4000,
+                              'buyableTanks': 0, 'fcCredits': 0, 'retainersCounted': 0, 'suppliers': 1}
     assert len(data['runs']) == 20 and data['runs'][0]['reason'] == 'manual:21'
     assert data['runs'][0]['outcomes'][0]['cid'] == str(BIG)
+
+
+def test_state_api_counts_supplier_fc_credits_and_retainer_kits(admin, stocked, monkeypatch):
+    import app.routes.restock as routes
+    monkeypatch.setattr(routes, '_supplier_stock', lambda: {5: {'fcId': 'fc', 'fcCredits': 250_050,
+                                                               'kitsWithRetainers': 9_000}})
+    supply = admin.get('/restock/api/state').get_json()['supply']
+    assert supply['buyableTanks'] == 2500 and supply['fcCredits'] == 250_050
+    assert supply['supplierKits'] == 9_000 and supply['retainersCounted'] == 1
+
+
+def test_state_api_survives_supplier_stock_failure(admin, stocked, monkeypatch):
+    import app.routes.restock as routes
+    import app.services.restock.selection as selection
+    monkeypatch.setattr(selection, 'supplier_stock', lambda fm: 1 / 0)
+    assert routes._supplier_stock() == {}
+    assert admin.get('/restock/api/state').status_code == 200
 
 
 def test_state_api_without_settings(admin, db):

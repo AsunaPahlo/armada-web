@@ -1086,6 +1086,10 @@ class FleetManager:
         self._cached_dashboard['summary']['ready_subs'] = total_ready
         self._cached_dashboard['summary']['voyaging_subs'] = total_subs - total_ready
 
+    def supplier_entries(self) -> list[dict]:
+        """Every Supplier Character the Armada plugins report (cid, repair_kits incl. retainers, fc_credits...)."""
+        return [s for suppliers in list(self._supplier_data.values()) for s in suppliers if isinstance(s, dict)]
+
     def get_supplier_summary(self, ceruleum_per_day: float = None, kits_per_day: float = None) -> dict:
         """
         Get aggregated supplier character data.

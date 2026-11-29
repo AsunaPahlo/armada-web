@@ -67,16 +67,82 @@ def select_for_schedule(rows, mode, forecast_days, fc_days_by_cid):
     return selected
 
 
-def supply_check(rows, selection):
-    """What the selection needs to reach its targets, against the suppliers' own stock."""
+CREDITS_PER_TANK = 100  # FC credit shop price of a ceruleum tank (the plugin's TankPurchase.CreditsPerTank)
+
+
+def supply_check(rows, selection, stock=None):
+    """What the selection needs to reach its targets, against what the suppliers can hand over.
+
+    Tanks: what suppliers hold in their bags plus what their FCs' credits can buy (each FC once, since suppliers
+    in one FC share its credits). Kits: bags, or bags plus retainers where the Armada plugin reports the supplier
+    (`stock`, from supplier_stock(); a reported total below the bag count is stale, so the bags win)."""
+    stock = stock or {}
     chosen = [r for r in rows if r['cid'] in selection]
     suppliers = [r for r in rows if r['supplier'] and not r['external']]
+    credits_by_fc = {}
+    kits = 0
+    counted = 0
+    for r in suppliers:
+        info = stock.get(r['cid']) or {}
+        if info.get('fcId') and info.get('fcCredits'):
+            credits_by_fc[info['fcId']] = max(credits_by_fc.get(info['fcId'], 0), int(info['fcCredits']))
+        with_retainers = info.get('kitsWithRetainers')
+        if with_retainers is not None:
+            counted += 1
+            kits += max(r['repairKits'], int(with_retainers))
+        else:
+            kits += r['repairKits']
     return {
         'needTanks': sum(max(0, r['targetTanks'] - r['ceruleum']) for r in chosen),
         'needKits': sum(max(0, r['targetKits'] - r['repairKits']) for r in chosen),
         'supplierTanks': sum(r['ceruleum'] for r in suppliers),
-        'supplierKits': sum(r['repairKits'] for r in suppliers),
+        'supplierKits': kits,
+        'buyableTanks': sum(c // CREDITS_PER_TANK for c in credits_by_fc.values()),
+        'fcCredits': sum(credits_by_fc.values()),
+        'retainersCounted': counted,
+        'suppliers': len(suppliers),
     }
+
+
+def supplier_stock(fleet_manager):
+    """Per character content id: its FC, that FC's latest credits, and repair kits including retainers.
+
+    From Armada's own plugin data: FC membership from the fleet data, credits from the FC credit snapshots, and
+    retainer-inclusive kits from the Armada plugin's Supplier Characters (needs AllaganTools on that client)."""
+    from app.models.fc_credits_snapshot import FCCreditsSnapshot
+
+    def as_cid(value):
+        try:
+            cid = int(str(value))
+        except (TypeError, ValueError):
+            return None
+        return cid if 0 <= cid < 2 ** 64 else None
+
+    fc_by_cid = {}
+    for account in fleet_manager.get_data():
+        for char in account.characters:
+            cid = as_cid(char.cid)
+            if cid is not None:
+                fc_by_cid[cid] = str(char.fc_id) if char.fc_id and str(char.fc_id) != '0' else None
+    credits = {}
+    for fc_id in {f for f in fc_by_cid.values() if f}:
+        row = (FCCreditsSnapshot.query.filter_by(fc_id=fc_id)
+               .order_by(FCCreditsSnapshot.snapshot_date.desc()).first())
+        credits[fc_id] = int(row.credits) if row else None
+    kits = {}
+    for entry in fleet_manager.supplier_entries():
+        cid = as_cid(entry.get('cid')) if isinstance(entry, dict) else None
+        if cid is not None:
+            try:
+                kits[cid] = int(entry.get('repair_kits') or 0)
+            except (TypeError, ValueError):
+                continue
+    result = {}
+    for cid in set(fc_by_cid) | set(kits):
+        fc_id = fc_by_cid.get(cid)
+        result[cid] = {'fcId': fc_id, 'fcCredits': credits.get(fc_id) if fc_id else None,
+                       'kitsWithRetainers': kits.get(cid)}
+    return result
 
 
 def fc_days_by_cid(fleet_manager):

@@ -93,7 +93,42 @@ def test_supply_check_sums():
     settings = _settings(included=[1, 2], suppliers=[9, 8])
     rows = character_rows(accounts, settings, external={'ext'}, online=set())
     check = supply_check(rows, {1, 2})
-    assert check == {'needTanks': 600, 'needKits': 110, 'supplierTanks': 3000, 'supplierKits': 250}
+    assert check == {'needTanks': 600, 'needKits': 110, 'supplierTanks': 3000, 'supplierKits': 250,
+                     'buyableTanks': 0, 'fcCredits': 0, 'retainersCounted': 0, 'suppliers': 1}
+
+
+def test_supply_check_counts_fc_credits_once_per_fc_and_retainer_kits():
+    accounts = {'main': [_char(1, tanks=0, kits=0), _char(9, tanks=500, kits=40), _char(10, tanks=200, kits=5),
+                         _char(11, tanks=0, kits=7)]}
+    rows = character_rows(accounts, _settings(included=[1], suppliers=[9, 10, 11]), external=set(), online=set())
+    stock = {
+        9: {'fcId': 'fcA', 'fcCredits': 123_456, 'kitsWithRetainers': 940},   # retainers hold 900 more
+        10: {'fcId': 'fcA', 'fcCredits': 123_456, 'kitsWithRetainers': None},  # same FC: credits not counted twice
+        11: {'fcId': 'fcB', 'fcCredits': 50_099, 'kitsWithRetainers': 3},     # stale lower than bags: bags win
+    }
+    check = supply_check(rows, {1}, stock)
+    assert check['supplierTanks'] == 700
+    assert check['buyableTanks'] == 1234 + 500          # 100 credits per tank, each FC once
+    assert check['fcCredits'] == 123_456 + 50_099
+    assert check['supplierKits'] == 940 + 5 + 7
+    assert check['retainersCounted'] == 2 and check['suppliers'] == 3
+
+
+def test_supplier_stock_reads_fc_credits_and_retainer_kits(db):
+    from app.models.fc_credits_snapshot import FCCreditsSnapshot
+    from app.services.restock.selection import supplier_stock
+    from datetime import date, timedelta
+    db.session.add(FCCreditsSnapshot(fc_id='111', snapshot_date=date.today() - timedelta(days=2), credits=10))
+    db.session.add(FCCreditsSnapshot(fc_id='111', snapshot_date=date.today(), credits=77_000))
+    db.session.commit()
+    fm = SimpleNamespace(
+        get_data=lambda: [SimpleNamespace(characters=[SimpleNamespace(cid=9, fc_id=111),
+                                                      SimpleNamespace(cid='18014398509481985', fc_id=0)])],
+        supplier_entries=lambda: [{'cid': '9', 'repair_kits': 1200}, {'cid': 'bad', 'repair_kits': 5}])
+    assert supplier_stock(fm) == {
+        9: {'fcId': '111', 'fcCredits': 77_000, 'kitsWithRetainers': 1200},
+        18014398509481985: {'fcId': None, 'fcCredits': None, 'kitsWithRetainers': None},
+    }
 
 
 def test_fc_days_by_cid_maps_characters_to_fc_days():

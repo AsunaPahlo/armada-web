@@ -40,8 +40,17 @@ Admins get a **Restock** menu with four pages: Restock, Settings, Schedule and K
 
 The live page. At the top: whether the distributor, the launcher and how many workers are connected, the current
 status, and the buttons **Restock now**, **Refresh** and **Abort**. Below: a supply check (what the ticked
-characters need against what the suppliers hold in their bags) and the table of all characters, filterable by
-account, region and search text, or by tanks or kits below target.
+characters need against what the suppliers can hand over) and the table of all characters, filterable by
+account, region and search text, or by tanks or kits below target, and hiding characters without submarines unless
+they are included or a supplier (on by default, remembered per browser).
+
+Supplier stock in the supply check:
+- **Tanks:** what the suppliers hold, plus what their FC credits can buy at the credit shop (100 credits per tank;
+  each FC counted once, since suppliers in one FC share its credits). Credits come from the FC credit history Armada
+  already records from the Armada plugin.
+- **Kits:** what the suppliers hold, plus their retainers' kits for suppliers marked as **Supplier Characters** in the
+  Armada plugin (which needs AllaganTools on that client). The line says how many suppliers had their retainers
+  counted; the others count bag kits only.
 
 - Ticks on this page apply to this run only. The defaults come from the Settings page.
 - **Restock now** starts a run for the ticked characters. If the distributor is not connected, Armada starts it

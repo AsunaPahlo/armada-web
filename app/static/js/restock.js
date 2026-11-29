@@ -223,16 +223,26 @@
                 need.tanks += Math.max(0, r.targetTanks - r.ceruleum);
                 need.kits += Math.max(0, r.targetKits - r.repairKits);
             }
-            const suppliers = this.state.rows.filter(r => r.supplier && !r.external);
+            // Supplier stock comes from the server: bag tanks + what FC credits buy (each FC once), and kits
+            // including retainers where the Armada plugin reports the supplier.
+            const s = this.state.supply || {};
             const hold = {
-                tanks: suppliers.reduce((n, r) => n + r.ceruleum, 0),
-                kits: suppliers.reduce((n, r) => n + r.repairKits, 0),
+                bagTanks: s.supplierTanks || 0,
+                buyable: s.buyableTanks || 0,
+                kits: s.supplierKits || 0,
             };
+            const totalTanks = hold.bagTanks + hold.buyable;
+            const retainers = !s.suppliers ? ''
+                : s.retainersCounted >= s.suppliers ? ' (incl. retainers)'
+                : ` (retainers counted for ${fmtNumber(s.retainersCounted || 0)} of ${fmtNumber(s.suppliers)} suppliers)`;
             document.getElementById('supply-line').innerHTML =
                 `Needed: <strong>${fmtNumber(need.tanks)}</strong> tanks / <strong>${fmtNumber(need.kits)}</strong> kits` +
-                ` — suppliers hold <strong>${fmtNumber(hold.tanks)}</strong> / <strong>${fmtNumber(hold.kits)}</strong>`;
+                ` — suppliers: <strong>${fmtNumber(totalTanks)}</strong> tanks` +
+                ` (${fmtNumber(hold.bagTanks)} held + ${fmtNumber(hold.buyable)} buyable with ` +
+                `${fmtNumber(s.fcCredits || 0)} FC credits)` +
+                ` / <strong>${fmtNumber(hold.kits)}</strong> kits${esc(retainers)}`;
             document.getElementById('supply-warning').classList.toggle(
-                'd-none', need.tanks <= hold.tanks && need.kits <= hold.kits);
+                'd-none', need.tanks <= totalTanks && need.kits <= hold.kits);
             this.renderStatus();
         }
 
