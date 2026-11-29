@@ -4,19 +4,24 @@ Quartermaster /restock Socket.IO namespace: a thin adapter from Flask-SocketIO e
 Refuses every connection unless RESTOCK_ENABLED (env ARMADA_RESTOCK_ENABLED) is set.
 """
 import ipaddress
-import threading
 
 from flask import current_app, request
-from flask_socketio import Namespace
+from flask_login import current_user
+from flask_socketio import Namespace, join_room
 
+from app import db
+from app.models.restock import RestockRun
 from app.services.restock.ratelimit import AuthRateLimiter
 from app.services.restock.relay import RestockRelay
+from app.services.restock.runner import RestockRunner
 from app.services.restock.stores import AccountStore, SettingsStore
 from app.utils.logging import get_logger
 
 NAMESPACE = '/restock'
 TICK_SECONDS = 15
 EXTENSION = 'restock_relay'
+RUNNER_EXTENSION = 'restock_runner'
+ADMIN_ROOM = 'restock_admins'
 
 logger = get_logger('Restock')
 
@@ -24,6 +29,40 @@ logger = get_logger('Restock')
 def get_relay():
     """The app's RestockRelay."""
     return current_app.extensions[EXTENSION]
+
+
+def get_runner():
+    """The app's RestockRunner."""
+    return current_app.extensions[RUNNER_EXTENSION]
+
+
+class RunHistory:
+    """Job-end hook: stores every run_report as a RestockRun and sends one alert per finished job."""
+
+    def __init__(self, notify):
+        self._notify = notify
+
+    def __call__(self, job, kind, report, reason_text):
+        if not isinstance(report, dict):
+            self._notify(f'Restock stopped: {reason_text or "the report was invalid"}', 'warning')
+            return
+        kind = kind if kind in ('run', 'refresh') else job.kind
+        run = RestockRun.record(kind, job.reason, job.started_utc, report)
+        if run.stopped_reason:
+            message, severity = f'Restock stopped: {run.stopped_reason}', 'warning'
+        elif kind == 'refresh':
+            accounts = report.get('accounts')
+            count = len(accounts) if isinstance(accounts, list) else 0
+            message, severity = f'Refresh finished: {count} accounts', 'info'
+        else:
+            message, severity = (f'Restock finished: {run.characters} characters, {run.tanks_given} tanks, '
+                                 f'{run.kits_given} kits'), 'info'
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            logger.exception(f'Could not store the report of {job.kind} {job.id}')
+        self._notify(message, severity)
 
 
 def _in_networks(ip, networks):
@@ -105,16 +144,52 @@ class RestockNamespace(Namespace):
 
 
 def init_restock(app, socketio):
-    """Creates the relay, stores it on the app and registers the /restock namespace."""
-    lock = threading.RLock()
-
+    """
+    Creates the relay and the runner, stores them on the app, registers the /restock namespace, the job-end
+    history/alert hook, live status for the admin pages (room restock_admins on /) and their join_restock event.
+    """
     def emit(sid, event, payload):
         socketio.emit(event, payload, to=sid, namespace=NAMESPACE)
 
     def disconnect(sid):
         socketio.server.disconnect(sid, namespace=NAMESPACE)
 
+    def in_background(fn, *args):
+        """Runs fn in a background task with an app context (inline under test)."""
+        def run():
+            with app.app_context():
+                fn(*args)
+        if app.testing:
+            run()
+        else:
+            socketio.start_background_task(run)
+
+    def notify(message, severity='info'):
+        from app.services.alert_service import AlertService
+        in_background(AlertService().send_restock_notice, message, severity)
+
     relay = RestockRelay(emit, disconnect, AccountStore(), SettingsStore(), AuthRateLimiter())
+    runner = RestockRunner(relay, sleep=socketio.sleep, spawn=in_background, notify=notify)
     app.extensions[EXTENSION] = relay
-    socketio.on_namespace(RestockNamespace(NAMESPACE, app, relay, lock))
+    app.extensions[RUNNER_EXTENSION] = runner
+
+    def emit_status(*_):
+        job = relay.job
+        text, busy = relay.status
+        socketio.emit('restock_status', {
+            'text': text, 'busy': busy,
+            'job': {'id': job.id, 'kind': job.kind, 'reason': job.reason} if job else None,
+        }, to=ADMIN_ROOM, namespace='/')
+
+    relay.on_status(emit_status)
+    relay.on_job_end(RunHistory(notify))
+    relay.on_job_end(emit_status)
+
+    @socketio.on('join_restock')
+    def join_restock(*_):
+        if (current_app.config.get('RESTOCK_ENABLED') and current_user.is_authenticated
+                and current_user.is_admin):
+            join_room(ADMIN_ROOM)
+
+    socketio.on_namespace(RestockNamespace(NAMESPACE, app, relay, relay.lock))
     return relay

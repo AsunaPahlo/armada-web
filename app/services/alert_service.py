@@ -735,6 +735,17 @@ This is an automated alert from Armada Fleet Dashboard.
 
         logger.info(f"[AlertService] Dispatched {alert_type} alert: {message}")
 
+    def send_restock_notice(self, message: str, severity: str = 'info'):
+        """
+        Quartermaster restock notice (a run or refresh ended, or an unattended start failed): sent through the
+        enabled channels and recorded in the alert history as 'restock'. Nothing is sent while alerts are off.
+        """
+        settings = AlertSettings.get_settings()
+        if not settings.alerts_enabled:
+            logger.info(f"[AlertService] Restock notice not sent (alerts disabled): {message}")
+            return
+        self._dispatch_alert('restock', 'restock', 'Quartermaster', message, severity, settings)
+
     def _send_email(self, message: str, severity: str, settings: AlertSettings) -> bool:
         """Send email notification via SMTP. Used for test notifications."""
         try:

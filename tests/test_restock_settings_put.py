@@ -1,4 +1,5 @@
-"""Quartermaster restock: settings_put from the distributor, and the import endpoint sharing its validation."""
+"""Quartermaster restock: settings_put from the distributor is dropped (settings are edited in Armada); the
+settings validator shared by the import endpoint."""
 import pytest
 
 from restock_helpers import io, clock, relay, keys, connect, msg  # noqa: F401  (fixtures)
@@ -8,13 +9,16 @@ SETTINGS = {'targetTanks': 3000, 'targetKits': 1500, 'overrides': {'1': {'tanks'
             'stepTimeoutMinutes': 5, 'gatherTimeoutMinutes': 30}
 
 
-def test_settings_put_from_distributor_is_stored(relay, io, keys):
+def test_settings_put_from_distributor_is_dropped(relay, io, keys):
     connect(relay, 'd1', keys['dist'])
     msg(relay, 'd1', 'armada', {'type': 'settings_put', 'settings': SETTINGS})
-    assert relay.settings.get() == SETTINGS
-    from app.models.restock import RestockSettingsRecord
-    from app import db
-    assert db.session.get(RestockSettingsRecord, 1).updated_by.startswith('distributor:')
+    assert relay.settings.get() is None
+
+
+def test_settings_validator_accepts_valid_and_distributor_fields():
+    from app.services.restock.settings import settings_error
+    assert settings_error(SETTINGS) is None
+    assert settings_error({**SETTINGS, 'distributorCid': 5, 'distributorName': 'A@B'}) is None
 
 
 @pytest.mark.parametrize('bad', [
@@ -26,10 +30,9 @@ def test_settings_put_from_distributor_is_stored(relay, io, keys):
     {**SETTINGS, 'meetingAetheryteId': 0},
     {**SETTINGS, 'stepTimeoutMinutes': True},
 ])
-def test_invalid_settings_put_is_dropped(relay, io, keys, bad):
-    connect(relay, 'd1', keys['dist'])
-    msg(relay, 'd1', 'armada', {'type': 'settings_put', 'settings': bad})
-    assert relay.settings.get() is None
+def test_settings_validator_rejects_invalid(bad):
+    from app.services.restock.settings import settings_error
+    assert settings_error(bad)
 
 
 def test_worker_cannot_put_settings(relay, io, keys):
