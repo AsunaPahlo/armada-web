@@ -11,6 +11,12 @@ logger = get_logger('Restock')
 JOB_PREFIX = 'restock-'
 DAY_NAMES = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')  # Monday = 0, as in the entries
 MISFIRE_GRACE_SECONDS = 60  # a fire missed by more than this (Armada down, scheduler busy) is not run late
+FAILURE_DETAIL_CHARS = 200  # the exception text kept in a failure notice
+
+
+def _default_notify(message, severity='info'):
+    from app.services.alert_service import AlertService
+    AlertService().send_restock_notice(message, severity)
 
 
 def job_id(entry_id):
@@ -21,15 +27,16 @@ class RestockScheduler:
     """
     rows_provider() -> character rows (see selection.character_rows); fc_days_provider() -> {cid: FC days until
     restock}. Both are callables so tests can inject fakes. Entries fire in the host's local time zone and never
-    select external accounts.
+    select external accounts. A fire that fails sends a restock notice (warning) through notify(message, severity).
     """
 
-    def __init__(self, scheduler, runner, rows_provider, fc_days_provider, app=None):
+    def __init__(self, scheduler, runner, rows_provider, fc_days_provider, app=None, notify=_default_notify):
         self._scheduler = scheduler
         self._runner = runner
         self._rows = rows_provider
         self._fc_days = fc_days_provider
         self._app = app  # the scheduler thread has no app context of its own
+        self._notify = notify
 
     def sync(self):
         """Rebuilds the cron jobs from the stored entries: one per enabled entry, none for deleted or disabled ones."""
@@ -52,11 +59,34 @@ class RestockScheduler:
         try:
             if self._app is not None:
                 with self._app.app_context():
-                    self._fire(entry_id)
+                    self._fire_or_report(entry_id)
             else:
-                self._fire(entry_id)
-        except Exception:
+                self._fire_or_report(entry_id)
+        except Exception:  # never raise into the scheduler thread
             logger.exception(f'Scheduled restock {entry_id} failed')
+
+    def _fire_or_report(self, entry_id):
+        """_fire; on failure logs it and sends a warning notice naming the entry and the error."""
+        try:
+            self._fire(entry_id)
+        except Exception as e:
+            logger.exception(f'Scheduled restock {entry_id} failed')
+            detail = str(e)[:FAILURE_DETAIL_CHARS]
+            try:
+                self._notify(f'Scheduled restock {self._entry_name(entry_id)} failed: {type(e).__name__}: {detail}',
+                             'warning')
+            except Exception:
+                logger.exception('Restock alert failed')
+
+    @staticmethod
+    def _entry_name(entry_id):
+        """The entry's name for a failure notice; its id when it cannot be read."""
+        try:
+            db.session.rollback()
+            entry = db.session.get(RestockScheduleEntry, entry_id)
+            return entry.name if entry is not None else str(entry_id)
+        except Exception:
+            return str(entry_id)
 
     def _fire(self, entry_id):
         entry = db.session.get(RestockScheduleEntry, entry_id)

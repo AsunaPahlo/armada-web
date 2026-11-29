@@ -54,16 +54,18 @@ account, region and search text, or by tanks or kits below target.
 This is where the restock settings live. The plugin's Settings tab only shows them, read-only. Edit the global tank
 and kit targets, the meeting aetheryte, the step and gather timeouts, which characters are Included and which are
 Suppliers, and per-character target overrides. **Save and send to distributor** stores them and pushes them to the
-distributor's plugin at once. The distributor character is shown read-only: it is set from the distributor's client
+distributor's plugin at once; when the distributor is not connected the page says "Saved; sent when the distributor
+connects", and they are sent as soon as it authenticates. The distributor character is shown read-only: it is set from the distributor's client
 with the "Use this character as the distributor" button, and is kept when you save. An existing settings document
-can also be imported with `POST /restock/settings/import`.
+can also be imported with `POST /restock/settings/import` (keys the settings do not use are dropped).
 
 ### Schedule
 
 Entries that start a run by themselves. Each entry has a name, the days of the week, a time, a mode and an
 Enabled switch.
 
-- Times are the **Armada host's local time** (the page shows the zone).
+- Times are the **Armada host's local time** (the page shows the zone). The **Next run** column is shown in host
+  time too, whatever your browser's time zone.
 - Modes: **every included character**, or **included characters whose FC needs restocking soon**, which restocks
   those whose FC will need restocking within the number of days you set (characters with no FC estimate are
   included when their tanks or kits are below target).
@@ -71,6 +73,8 @@ Enabled switch.
 - A time that comes while a run is going is skipped. A time missed because Armada was down (or busy) for more than a
   minute is not run late.
 - If nothing needs restocking, nothing is started and no client is launched.
+- If a scheduled run fails before it starts (an error reading the entry or the characters), Armada sends a warning
+  notice, "Scheduled restock *name* failed: ...".
 - **External (friend) accounts are never part of a scheduled run**, even when their characters are Included.
 - Only characters with submarines that are Included, not Suppliers and not External are ever selected.
 
@@ -93,7 +97,15 @@ launching itself, through the launcher:
 
 If a step fails (launcher offline, the launch is refused, the distributor never connects, no settings or no
 distributor key), Armada closes anything it launched, ends restock mode and sends an alert, "Restock could not
-start: ...".
+start: ...". Aborting the start yourself while it waits does the same clean-up and only sends "Restock aborted"
+(info). If the launcher does not answer the close within a minute, the alert says the client "was not closed: no
+answer yet": the close may still happen later, so check before closing it by hand.
+
+**Armada restart during an unattended run.** Which client Armada launched (and so must close afterwards) is kept in
+memory only. If Armada restarts while an unattended run is going, the distributor client it launched stays open
+after the run: Harbormaster never closes `launch_on_request` accounts by itself. Close that client by hand, or leave
+it: the next unattended run finds it running through the status check and uses it (and, since Armada did not launch
+it that time, leaves it open afterwards too).
 
 What you need for this: the launcher key connected, i.e. Harbormaster running with `ENABLE_ARMADA`, `ARMADA_URL`
 and the Launcher key set; and the distributor's account in Harbormaster's `config.json` with
@@ -102,9 +114,13 @@ Accounts with `"enabled": false` in Harbormaster are ignored.
 
 ## Alerts
 
-Restock notices (a run or refresh ended, an unattended start failed) go through Armada's normal alert channels and
-appear in the alert history. They obey the **alerts master switch**: with alerts off, nothing is sent and Armada
-only logs it.
+Restock notices (a run or refresh ended, an unattended start or a scheduled run failed) go through Armada's normal
+alert channels (Discord, Pushover, email: these go to the owner) and appear in the alert history. They obey the
+**alerts master switch**: with alerts off, nothing is sent or recorded and Armada only logs it.
+
+Inside Armada only **admins** see them, and only while the feature is on: the navbar bell, the alert history and
+the alert counts leave out restock notices for readonly users (and for everyone while `ARMADA_RESTOCK_ENABLED` is
+off), and the live bell update goes only to admins' browsers.
 
 ## End-to-end test driver
 

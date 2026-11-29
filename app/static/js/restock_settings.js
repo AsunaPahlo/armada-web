@@ -6,7 +6,7 @@
 (function () {
     'use strict';
 
-    const {esc, post, levelClass, fmtNumber, fmtTime, showMessage, RowFilter} = window.Restock;
+    const {esc, post, levelClass, fmtNumber, showMessage, RowFilter} = window.Restock;
     const AETHERYTES = ['8', '2', '9'];
     const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -211,7 +211,8 @@
             const data = await post('/restock/api/settings', doc);
             button.disabled = false;
             if (data.success) {
-                showMessage(this.message, 'Saved and sent to the distributor', 'success');
+                showMessage(this.message, data.pushed ? 'Saved and sent to the distributor'
+                    : 'Saved; sent when the distributor connects', 'success');
                 await this.load();
             } else {
                 showMessage(this.message, data.message || 'Could not save', 'danger');
@@ -260,7 +261,7 @@
                 <td>${e.mode === 'forecast'
                     ? `<span class="badge bg-warning text-dark">forecast</span> <span class="small">due within ${e.forecast_days} d</span>`
                     : '<span class="badge bg-success">included</span>'}</td>
-                <td class="small">${e.next_fire ? esc(fmtTime(e.next_fire)) : '—'}</td>
+                <td class="small">${e.next_fire_host ? esc(e.next_fire_host) : '—'}</td>
                 <td class="text-end text-nowrap">
                     <button class="btn btn-sm btn-outline-info" data-edit="${e.id}" title="Edit"><i class="bi bi-pencil"></i></button>
                     <button class="btn btn-sm btn-outline-danger" data-delete="${e.id}" title="Delete"><i class="bi bi-trash"></i></button>

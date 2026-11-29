@@ -26,6 +26,8 @@ from app.models.alert import AlertHistory, AlertSettings
 
 logger = logging.getLogger(__name__)
 
+RESTOCK_ALERT_TYPE = 'restock'  # Quartermaster notices: admins only inside Armada
+
 
 class AlertService:
     """
@@ -739,12 +741,13 @@ This is an automated alert from Armada Fleet Dashboard.
         """
         Quartermaster restock notice (a run or refresh ended, or an unattended start failed): sent through the
         enabled channels and recorded in the alert history as 'restock'. Nothing is sent while alerts are off.
+        Inside Armada only admins see it (room restock_admins; the alerts routes hide 'restock' rows from others).
         """
         settings = AlertSettings.get_settings()
         if not settings.alerts_enabled:
             logger.info(f"[AlertService] Restock notice not sent (alerts disabled): {message}")
             return
-        self._dispatch_alert('restock', 'restock', 'Quartermaster', message, severity, settings)
+        self._dispatch_alert(RESTOCK_ALERT_TYPE, 'restock', 'Quartermaster', message, severity, settings)
 
     def _send_email(self, message: str, severity: str, settings: AlertSettings) -> bool:
         """Send email notification via SMTP. Used for test notifications."""
@@ -884,9 +887,13 @@ This is an automated alert from Armada Fleet Dashboard.
 
     def _emit_alert_websocket(self, alert_type: str, target_id: str,
                                target_name: str, message: str, severity: str):
-        """Emit alert via WebSocket to update navbar bell icon."""
+        """
+        Emit alert via WebSocket to update navbar bell icon. Restock notices go to the restock admins' room only:
+        readonly users must never see restock data.
+        """
         try:
             from app import socketio
+            room = 'restock_admins' if alert_type == RESTOCK_ALERT_TYPE else 'dashboard'
 
             socketio.emit('alert', {
                 'type': alert_type,
@@ -895,7 +902,7 @@ This is an automated alert from Armada Fleet Dashboard.
                 'message': message,
                 'severity': severity,
                 'timestamp': datetime.utcnow().isoformat() + 'Z'
-            }, room='dashboard', namespace='/')
+            }, room=room, namespace='/')
 
             logger.debug(f"[AlertService] WebSocket alert emitted")
         except Exception as e:

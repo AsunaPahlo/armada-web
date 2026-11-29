@@ -1,5 +1,8 @@
 """Which characters a restock run covers: rows for the UI, selection rules and the supply check."""
 from app.services.submarine_data import get_world_region
+from app.utils.logging import get_logger
+
+logger = get_logger('Restock')
 
 
 def _level(count, target):
@@ -81,9 +84,17 @@ def fc_days_by_cid(fleet_manager):
     days_by_fc = {str(fc['fc_id']): fc.get('days_until_restock')
                   for fc in fleet_manager.get_dashboard_data().get('fc_summaries', [])}
     result = {}
+    bad = []
     for account in fleet_manager.get_data():
         for char in account.characters:
             fc_id = str(char.fc_id) if char.fc_id else ''
             if fc_id and fc_id != '0' and fc_id in days_by_fc:
-                result[int(char.cid)] = days_by_fc[fc_id]
+                try:
+                    cid = int(char.cid)
+                except (TypeError, ValueError):
+                    bad.append(char.cid)
+                    continue
+                result[cid] = days_by_fc[fc_id]
+    if bad:  # one bad character must not stop a forecast-mode schedule for everyone else
+        logger.warning(f'FC days: skipped {len(bad)} characters with an invalid content id: {bad[:5]!r}')
     return result

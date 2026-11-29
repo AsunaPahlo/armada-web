@@ -246,7 +246,8 @@ def save_settings():
                 settings[field] = stored[field]
         relay.settings.put(settings, current_user.username)
         relay.push_settings()
-    return jsonify({'success': True})
+        pushed = relay.connected_distributor()  # else it gets them when it authenticates
+    return jsonify({'success': True, 'pushed': pushed})
 
 
 # --- Schedule page ---
@@ -262,6 +263,11 @@ def _host_timezone():
     return datetime.now().astimezone().tzname()
 
 
+def _host_time(when):
+    """A fire time as Armada host local time text (the browser's own zone may differ), e.g. 'Tue 01 Dec 03:30'."""
+    return when.astimezone().strftime('%a %d %b %H:%M') if when else None
+
+
 @restock_bp.route('/schedule')
 @login_required
 @admin_required
@@ -274,12 +280,13 @@ def schedule_page():
 @login_required
 @admin_required
 def api_schedule():
-    """{entries: [entry + next_fire (ISO time or null)], timezone}."""
+    """{entries: [entry + next_fire (ISO time or null) + next_fire_host (host local time text or null)], timezone}."""
     scheduler = get_restock_scheduler()
     next_fire = scheduler.next_fire_times() if scheduler is not None else {}
     entries = RestockScheduleEntry.query.order_by(RestockScheduleEntry.time, RestockScheduleEntry.id).all()
     return jsonify({
-        'entries': [{**e.to_dict(), 'next_fire': next_fire[e.id].isoformat() if next_fire.get(e.id) else None}
+        'entries': [{**e.to_dict(), 'next_fire': next_fire[e.id].isoformat() if next_fire.get(e.id) else None,
+                     'next_fire_host': _host_time(next_fire.get(e.id))}
                     for e in entries],
         'timezone': _host_timezone(),
     })
@@ -378,6 +385,7 @@ def import_settings():
     error = settings_error(settings)
     if error:
         return jsonify({'success': False, 'message': error}), 400
+    settings = {k: v for k, v in settings.items() if k in SETTINGS_KEYS}  # nothing else reaches the plugin
     relay = get_relay()
     with relay.lock:
         stored = relay.settings.get() or {}

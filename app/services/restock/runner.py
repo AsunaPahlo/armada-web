@@ -40,6 +40,13 @@ class LaunchRefused(StartFailed):
     """The launcher refused to launch the distributor's client, so there is nothing to close."""
 
 
+class Aborted(StartFailed):
+    """Someone aborted the start while it waited: not a failure, so no warning."""
+
+    def __init__(self):
+        super().__init__('aborted')
+
+
 class RestockRunner:
 
     def __init__(self, relay, sleep=gevent.sleep, clock=time.monotonic, spawn=gevent.spawn, notify=_default_notify):
@@ -138,6 +145,9 @@ class RestockRunner:
         except LaunchRefused as e:
             ours = False
             self._fail(str(e))
+        except Aborted:
+            logger.info(f'Unattended restock start ({reason}) aborted')
+            self._send_alert('Restock aborted', 'info')
         except StartFailed as e:
             self._fail(str(e))
         except Exception:
@@ -165,7 +175,7 @@ class RestockRunner:
                     reply = self._poll(lambda: self._replies.pop(close_id, None), self._clock() + CLOSE_TIMEOUT,
                                        abortable=False)
                 if reply is None or not reply.get('ok'):
-                    why = 'no answer from the launcher' if reply is None else reply.get('error') or 'refused'
+                    why = 'no answer yet' if reply is None else reply.get('error') or 'refused'  # it may close later
                     message = f'Restock: the distributor client ({account}) was not closed: {why}'
                     logger.warning(message)
                     self._send_alert(message)
@@ -211,7 +221,7 @@ class RestockRunner:
         while True:
             with relay.lock:
                 if abortable and self._abort:
-                    raise StartFailed('aborted')
+                    raise Aborted()
                 result = check()
                 if result is not None:
                     return result
@@ -228,9 +238,9 @@ class RestockRunner:
         self._send_alert(message)
         return message
 
-    def _send_alert(self, message):
+    def _send_alert(self, message, severity='warning'):
         try:
-            self._notify(message, 'warning')
+            self._notify(message, severity)
         except Exception:
             logger.exception('Restock alert failed')
 

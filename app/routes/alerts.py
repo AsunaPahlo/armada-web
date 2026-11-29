@@ -3,14 +3,25 @@ Alert configuration routes.
 """
 from datetime import datetime
 
-from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
-from flask_login import login_required
+from flask import Blueprint, current_app, flash, jsonify, redirect, render_template, request, url_for
+from flask_login import current_user, login_required
 
 from app import db
 from app.models.alert import AlertHistory, AlertSettings
-from app.services.alert_service import alert_service
+from app.services.alert_service import RESTOCK_ALERT_TYPE, alert_service
 
 alerts_bp = Blueprint('alerts', __name__)
+
+
+def visible_alerts():
+    """
+    AlertHistory query limited to the rows the current user may see: Quartermaster restock notices only for admins
+    while the feature is on (they name accounts and run totals). Every route below reads and changes rows through it.
+    """
+    query = AlertHistory.query
+    if not (current_app.config.get('RESTOCK_ENABLED') and current_user.is_authenticated and current_user.is_admin):
+        query = query.filter(AlertHistory.alert_type != RESTOCK_ALERT_TYPE)
+    return query
 
 
 @alerts_bp.route('/')
@@ -20,7 +31,7 @@ def settings():
     alert_settings = AlertSettings.get_settings()
 
     # Get recent alert history
-    recent_alerts = AlertHistory.query.order_by(
+    recent_alerts = visible_alerts().order_by(
         AlertHistory.created_at.desc()
     ).limit(50).all()
 
@@ -176,7 +187,7 @@ def history():
     page = request.args.get('page', 1, type=int)
     per_page = request.args.get('per_page', 50, type=int)
 
-    alerts = AlertHistory.query.order_by(
+    alerts = visible_alerts().order_by(
         AlertHistory.created_at.desc()
     ).paginate(page=page, per_page=per_page, error_out=False)
 
@@ -203,7 +214,7 @@ def history():
 @login_required
 def clear_history():
     """Clear alert history."""
-    AlertHistory.query.delete()
+    visible_alerts().delete(synchronize_session=False)
     db.session.commit()
 
     # Return JSON for AJAX requests
@@ -218,11 +229,11 @@ def clear_history():
 @login_required
 def unacknowledged():
     """Get unacknowledged alerts for the navbar bell icon."""
-    alerts = AlertHistory.query.filter_by(acknowledged=False).order_by(
+    alerts = visible_alerts().filter_by(acknowledged=False).order_by(
         AlertHistory.created_at.desc()
     ).limit(10).all()
 
-    unack_count = AlertHistory.query.filter_by(acknowledged=False).count()
+    unack_count = visible_alerts().filter_by(acknowledged=False).count()
 
     return jsonify({
         'count': unack_count,
@@ -246,13 +257,13 @@ def acknowledge():
 
     if alert_ids:
         # Acknowledge specific alerts
-        AlertHistory.query.filter(AlertHistory.id.in_(alert_ids)).update(
+        visible_alerts().filter(AlertHistory.id.in_(alert_ids)).update(
             {'acknowledged': True, 'acknowledged_at': datetime.utcnow()},
             synchronize_session=False
         )
     else:
         # Acknowledge all
-        AlertHistory.query.filter_by(acknowledged=False).update(
+        visible_alerts().filter_by(acknowledged=False).update(
             {'acknowledged': True, 'acknowledged_at': datetime.utcnow()},
             synchronize_session=False
         )
@@ -265,7 +276,7 @@ def acknowledge():
 @login_required
 def delete_alert(alert_id: int):
     """Delete a specific alert."""
-    alert = AlertHistory.query.get(alert_id)
+    alert = visible_alerts().filter(AlertHistory.id == alert_id).first()
     if alert:
         db.session.delete(alert)
         db.session.commit()

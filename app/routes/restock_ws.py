@@ -221,6 +221,9 @@ def init_restock_scheduler(app, scheduler):
     restock_scheduler = RestockScheduler(scheduler, app.extensions[RUNNER_EXTENSION], rows,
                                          lambda: fc_days_by_cid(get_fleet_manager(app)), app=app)
     app.extensions[SCHEDULER_EXTENSION] = restock_scheduler
-    with app.app_context():
-        restock_scheduler.sync()
+    try:  # a broken entry or database must not stop Armada from starting; the next schedule save syncs again
+        with app.app_context():
+            restock_scheduler.sync()
+    except Exception:
+        logger.exception('Could not schedule the stored restock entries at startup')
     return restock_scheduler

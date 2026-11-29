@@ -236,7 +236,7 @@ def test_runner_abort_while_waiting_cleans_up(runner, stored, io, keys, script, 
     script.at(10, lambda: runner.abort())
     runner.start({1}, 'schedule:nightly', unattended=True)
     assert without_heartbeats(launcher_commands(io))[-2:] == [('close', 'Main'), ('restock_end', None)]
-    assert notes == [('Restock could not start: aborted', 'warning')]
+    assert notes == [('Restock aborted', 'info')]
     assert not runner.busy
 
 
@@ -310,6 +310,6 @@ def test_runner_close_timeout_still_ends_restock_mode_and_alerts(runner, stored,
     report(stored)
     assert launcher_commands(io) == [('close', 'Main'), ('restock_end', None)]
     assert 59 <= clock.t - t0 <= 61
-    assert notes == [('Restock: the distributor client (Main) was not closed: no answer from the launcher',
+    assert notes == [('Restock: the distributor client (Main) was not closed: no answer yet',
                       'warning')]
     assert not runner.busy

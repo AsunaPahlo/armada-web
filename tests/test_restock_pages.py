@@ -225,7 +225,7 @@ def test_settings_api_round_trip_and_push(admin, stocked, monkeypatch):
     sent.clear()
 
     response = _post(admin, '/restock/api/settings', {**PAGE_SETTINGS, 'junk': 1}, _token(admin, '/restock/settings'))
-    assert response.get_json() == {'success': True}
+    assert response.get_json() == {'success': True, 'pushed': True}
     expected = {**PAGE_SETTINGS, 'included': [1, BIG], 'suppliers': [5], 'distributorCid': BIG,
                 'distributorName': 'Big@Cerberus'}
     assert SettingsStore().get() == expected
@@ -296,10 +296,14 @@ def test_schedule_api_crud_syncs_scheduler(admin, enabled):
         ('Forecast', [4], '22:00', 'forecast', 2, False)
 
     listing = admin.get('/restock/api/schedule').get_json()
-    assert listing['entries'] == [{**entry.to_dict(), 'next_fire': None}]
+    assert listing['entries'] == [{**entry.to_dict(), 'next_fire': None, 'next_fire_host': None}]
     entry.enabled = True
     db.session.commit()
-    assert admin.get('/restock/api/schedule').get_json()['entries'][0]['next_fire'] == '2026-12-01T03:30:00+00:00'
+    listed = admin.get('/restock/api/schedule').get_json()['entries'][0]
+    assert listed['next_fire'] == '2026-12-01T03:30:00+00:00'
+    from datetime import datetime, timezone
+    host = datetime(2026, 12, 1, 3, 30, tzinfo=timezone.utc).astimezone()  # the Armada host's local time
+    assert listed['next_fire_host'] == host.strftime('%a %d %b %H:%M')
 
     bad = _post(admin, '/restock/api/schedule', {'name': 'X', 'days': [], 'time': '03:30', 'mode': 'included'}, token)
     assert bad.status_code == 400 and fake.syncs == 2
