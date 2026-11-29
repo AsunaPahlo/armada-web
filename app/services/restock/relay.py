@@ -20,6 +20,7 @@ from app.utils.logging import get_logger
 logger = get_logger('Restock')
 
 AUTH_TIMEOUT = 10.0
+FORWARDED_LAUNCHER_KINDS = ('launch', 'close', 'status', 'accounts')
 
 
 @dataclass
@@ -71,6 +72,8 @@ class RestockRelay:
         self._distributor = None  # sid
         self._launcher = None     # sid
         self.job = None
+        self.pending = {}         # message id -> (requester sid, target: account nickname or 'launcher')
+        self.launcher_accounts = []
 
     # --- introspection ---
 
@@ -149,6 +152,7 @@ class RestockRelay:
             del self._by_key[conn.key_id]
         if conn.role == 'worker' and self._workers.get(conn.account) == sid:
             del self._workers[conn.account]
+            self._fail_pending(conn.account, f'Worker {conn.account} disconnected', conn.account)
             self._to_distributor({'type': 'presence', 'account': conn.account, 'online': False})
         elif conn.role == 'distributor' and self._distributor == sid:
             self._distributor = None
@@ -156,6 +160,7 @@ class RestockRelay:
             self._to_workers({'type': 'distributor_presence', 'online': False})
         elif conn.role == 'launcher' and self._launcher == sid:
             self._launcher = None
+            self._fail_pending('launcher', 'Launcher disconnected', 'launcher')
         logger.info(f"Disconnected {conn.key_name}")
 
     def revoke(self, key_id):
@@ -198,14 +203,108 @@ class RestockRelay:
             self._to_distributor({'type': 'account_update', 'account': conn.account, 'characters': characters})
         elif to == 'armada' and kind == 'hb':
             pass
+        elif to == 'distributor' and kind == 'result':
+            requester = self.pending.get(id)
+            if requester is None or requester[1] != conn.account:
+                self._drop(conn, f'result with unknown id {id}')
+                return
+            del self.pending[id]
+            self._send(requester[0], 'distributor', body, id=id, sender=conn.account)
         else:
             self._drop(conn, f'{kind} to {to} not allowed')
 
     def _from_distributor(self, conn, id, to, body):
-        self._drop(conn, f"{body['type']} to {to} not allowed")
+        kind = body['type']
+        if kind == 'order' and to not in ('armada', 'distributor', 'launcher'):
+            self._route_order(conn, id, to, body)
+        elif kind == 'launcher' and to == 'launcher':
+            self._route_launcher_command(conn, id, body)
+        elif to == 'armada' and self._from_distributor_to_armada(conn, id, body):
+            pass
+        else:
+            self._drop(conn, f'{kind} to {to} not allowed')
+
+    def _from_distributor_to_armada(self, conn, id, body):
+        """Requests and reports for Armada itself (job lifecycle). True when handled."""
+        return False
+
+    def _route_order(self, conn, id, account, body):
+        job = self.job
+        if job is None:
+            self._drop(conn, f'order to {account} outside a job')
+            return
+        if account not in job.accounts | job.suppliers:
+            self._drop(conn, f'order to {account}, which is not in the job')
+            return
+        if id in self.pending:
+            self._drop(conn, f'order id {id} is already pending')
+            return
+        sid = self._workers.get(account)
+        if sid is None:
+            self._send(conn.sid, 'distributor', {'type': 'result', 'id': body.get('id', id), 'ok': False,
+                                                 'error': f'Worker {account} is offline'},
+                       id=id, sender=account)
+            return
+        self.pending[id] = (conn.sid, account)
+        self._send(sid, account, body, id=id, sender='distributor')
+
+    def _route_launcher_command(self, conn, id, body):
+        kind, nickname = body.get('kind'), body.get('nickname')
+        job = self.job
+        if job is None:
+            self._drop(conn, f'launcher {kind} outside a job')
+            return
+        if kind not in FORWARDED_LAUNCHER_KINDS:
+            self._drop(conn, f'launcher {kind} is not allowed from the distributor')
+            return
+        if kind != 'accounts' and nickname not in job.accounts | job.suppliers | {conn.account}:
+            self._drop(conn, f'launcher {kind} for {nickname}, which is not in the job')
+            return
+        if id in self.pending:
+            self._drop(conn, f'launcher command id {id} is already pending')
+            return
+        if self._launcher is None:
+            self._send(conn.sid, 'distributor', {'type': 'launcher_reply', 'ok': False,
+                                                 'error': 'Launcher offline'}, id=id, sender='launcher')
+            return
+        self.pending[id] = (conn.sid, 'launcher')
+        self._send(self._launcher, 'launcher', body, id=id, sender='distributor')
 
     def _from_launcher(self, conn, id, to, body):
-        self._drop(conn, f"{body['type']} to {to} not allowed")
+        kind = body['type']
+        if kind == 'launcher_reply':
+            requester = self.pending.get(id)
+            if requester is not None and requester[1] == 'launcher':
+                del self.pending[id]
+                if requester[0] is not None:
+                    self._send(requester[0], to, body, id=id, sender='launcher')
+                elif not body.get('ok'):
+                    logger.info(f"Launcher refused Armada's command {id}: {body.get('error')}")
+                return
+            self._drop(conn, f'launcher_reply with unknown id {id}')
+        elif kind == 'accounts' and to == 'armada':
+            accounts = body.get('accounts')
+            if isinstance(accounts, list) and all(isinstance(a, str) for a in accounts):
+                self.launcher_accounts = list(accounts)
+            else:
+                self._drop(conn, 'invalid accounts list')
+        else:
+            self._drop(conn, f'{kind} to {to} not allowed')
+
+    def _fail_pending(self, target, error, sender):
+        """Answers every pending request to target with a failure, so the requester does not wait."""
+        for id, (requester, t) in list(self.pending.items()):
+            if t != target:
+                continue
+            del self.pending[id]
+            if requester is None or requester not in self._conns:
+                continue
+            body = ({'type': 'launcher_reply', 'ok': False, 'error': error} if target == 'launcher'
+                    else {'type': 'result', 'id': id, 'ok': False, 'error': error})
+            self._send(requester, 'distributor', body, id=id, sender=sender)
+
+    def _begin_job_for_test(self, job):
+        self.job = job
 
     # --- hooks filled in by the job lifecycle ---
 
