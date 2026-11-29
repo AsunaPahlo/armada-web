@@ -2,14 +2,14 @@
 Quartermaster end-to-end test: Armada's /restock relay and runner with simulated game clients that use the real
 network code of every component.
 
-    .venv/Scripts/python.exe scripts/quartermaster_e2e.py [--scratch DIR] [--autorestock DIR] [--harbormaster DIR]
+    .venv/Scripts/python.exe scripts/quartermaster_e2e.py [--scratch DIR] [--quartermaster DIR] [--harbormaster DIR]
 
 Processes (each logs to its own file in a fresh run folder under --scratch):
 - Armada: run.py with ARMADA_RESTOCK_ENABLED=true on a free local port and a temporary SQLite database
   (data/armada.db is never opened; the keys and the admin user are made by scripts/quartermaster_e2e_helper.py).
 - the launcher: Harbormaster's tools/e2e_launcher.py (the real ArmadaLink with a fake main loop).
-- workers Main, Alt and the external Friend, and the distributor Dist: AutoRestock's tools/E2E harness
-  (AutoRestock.Core's connection, sessions and RunOrchestrator over the plugin's Socket.IO transport, with simulated
+- workers Main, Alt and the external Friend, and the distributor Dist: the Quartermaster plugin's tools/E2E harness
+  (Quartermaster.Core's connection, sessions and RunOrchestrator over the plugin's Socket.IO transport, with simulated
   game actions).
 
 Scenarios:
@@ -208,7 +208,7 @@ class Harness:
         self.http = None
         self.csrf = None
         self.web_run_cids = None
-        self.exe = os.path.join(args.autorestock, 'tools', 'E2E', 'bin', 'Release', 'net10.0',
+        self.exe = os.path.join(args.quartermaster, 'tools', 'E2E', 'bin', 'Release', 'net10.0',
                                 'QuartermasterE2E.exe')
 
     # --- processes ---
@@ -224,8 +224,8 @@ class Harness:
             f.write(str(child.pid))
 
     def build(self):
-        say('building the AutoRestock E2E harness')
-        project = os.path.join(self.args.autorestock, 'tools', 'E2E', 'QuartermasterE2E.csproj')
+        say('building the Quartermaster E2E harness')
+        project = os.path.join(self.args.quartermaster, 'tools', 'E2E', 'QuartermasterE2E.csproj')
         result = subprocess.run(['dotnet', 'build', project, '-c', 'Release', '-nologo', '-v', 'q'],
                                 capture_output=True, text=True)
         if result.returncode != 0 or not os.path.exists(self.exe):
@@ -633,7 +633,10 @@ class Harness:
 def main():
     parser = argparse.ArgumentParser(description='Quartermaster end-to-end test')
     parser.add_argument('--scratch', default=os.path.join(tempfile.gettempdir(), 'quartermaster-e2e'))
-    parser.add_argument('--autorestock', default=r'C:\Users\Asuna\RiderProjects\AutoRestock')
+    # The Quartermaster plugin repo (its folder keeps the plugin's old name, AutoRestock); --autorestock is the old
+    # spelling of this option.
+    parser.add_argument('--quartermaster', '--autorestock', dest='quartermaster',
+                        default=r'C:\Users\Asuna\RiderProjects\AutoRestock')
     parser.add_argument('--harbormaster', default=r'C:\Users\Asuna\PycharmProjects\Harbormaster')
     parser.add_argument('--no-build', action='store_true')
     args = parser.parse_args()
