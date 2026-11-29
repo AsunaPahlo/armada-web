@@ -40,7 +40,7 @@ def test_suppliers_exclude_external_accounts(wired, io, keys):
 
 
 def test_begin_run_with_external_selection_includes_that_account(wired, io):
-    job = wired.begin_run({1, 9}, 'manual:admin')
+    job = wired.begin_run({1, 9}, 'manual:admin', include_external={'FriendAcct'})
     assert job.accounts == {'ThePahlos', 'FriendAcct'}
     assert job.suppliers == {'ThePahlos', 'Other'}
 

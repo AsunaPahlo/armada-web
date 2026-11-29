@@ -24,6 +24,15 @@ class AuthRateLimiter:
     def blocked(self, ip):
         return len(self._trim(ip)) >= self._limit
 
+    def prune(self):
+        """Forgets addresses whose failures have all expired (called from the relay tick)."""
+        for ip in list(self._failures):
+            self._trim(ip)
+
+    def tracked(self):
+        """How many addresses currently have failures recorded."""
+        return len(self._failures)
+
     def fail(self, ip):
         self._trim(ip)
         self._failures[ip].append(self._clock())

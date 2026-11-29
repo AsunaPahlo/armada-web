@@ -16,6 +16,7 @@ Set these in the environment (or `.env`):
 | `ARMADA_RESTOCK_ENABLED=true` | Enables the feature. Anything else (or unset) keeps it off. |
 | `ARMADA_PUBLIC_URL=https://armada.example.com` | The URL clients connect to; shown on the key page. |
 | `ARMADA_TLS_CERT`, `ARMADA_TLS_KEY` | Optional: certificate and key files for gunicorn to serve HTTPS itself. |
+| `ARMADA_TRUSTED_PROXIES` | Optional: reverse proxies whose `X-Forwarded-For` is trusted (default loopback). |
 
 Restart Armada. Admins then get **Restock Keys** in their user menu.
 
@@ -43,8 +44,15 @@ armada.example.com {
 }
 ```
 
-Keep `ARMADA_HOST=127.0.0.1` so Armada itself is only reachable through the proxy. Armada uses the first
-`X-Forwarded-For` address for the failed-login limit when the connection comes from 127.0.0.1.
+Make Armada itself reachable only through the proxy. Running it directly, keep `ARMADA_HOST=127.0.0.1`. In
+Docker, `ARMADA_HOST` has no effect (gunicorn binds `0.0.0.0` inside the container): publish the port on loopback
+only, e.g. `ports: ["127.0.0.1:5000:5000"]`.
+
+For the failed-login limit, Armada takes the client address from the **last** `X-Forwarded-For` entry, but only
+when the connection comes from a trusted proxy (`ARMADA_TRUSTED_PROXIES`, comma-separated addresses or networks;
+default `127.0.0.1/32,::1/128`). In Docker the proxy reaches Armada from the bridge gateway, so set e.g.
+`ARMADA_TRUSTED_PROXIES=172.16.0.0/12`; otherwise every client shares the proxy's address and a few bad attempts
+lock everyone out for a minute.
 
 **gunicorn directly.** Set `ARMADA_TLS_CERT` and `ARMADA_TLS_KEY` to the certificate chain and private key files.
 

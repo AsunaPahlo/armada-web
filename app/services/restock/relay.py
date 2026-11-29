@@ -183,6 +183,7 @@ class RestockRelay:
 
     def tick(self):
         now = self._clock()
+        self._limiter.prune()
         for conn in list(self._conns.values()):
             if not conn.authed and now - conn.connected_at > AUTH_TIMEOUT:
                 logger.info(f"Dropping unauthenticated connection from {conn.ip}")
@@ -199,17 +200,22 @@ class RestockRelay:
 
     # --- jobs ---
 
-    def begin_run(self, cids, reason):
-        """Starts a run for the given character content ids. JobRejected when it cannot start."""
+    def begin_run(self, cids, reason, include_external=frozenset()):
+        """
+        Starts a run for the given character content ids. External accounts take part only when named in
+        include_external (the owner ticked them for this manual run); their cids are dropped otherwise.
+        JobRejected when it cannot start.
+        """
         self._check_can_start()
         settings = self.settings.get()
         if settings is None:
             raise JobRejected('No restock settings stored')
-        cids = set(cids)
         stored = self.accounts.all()
         external = self._external_accounts()
+        allowed = {n for n in stored if n not in external or n in include_external}
+        cids = {c['cid'] for n in allowed for c in stored[n] if c['cid'] in set(cids)}
         supplier_cids = set(settings.get('suppliers') or [])
-        accounts = {n for n, chars in stored.items() if any(c['cid'] in cids for c in chars)}
+        accounts = {n for n in allowed if any(c['cid'] in cids for c in stored[n])}
         suppliers = {n for n, chars in stored.items()
                      if n not in external and any(c['cid'] in supplier_cids for c in chars)}
         job = self._start(Job(id=uuid.uuid4().hex, kind='run', selection=cids, accounts=accounts,
@@ -222,9 +228,13 @@ class RestockRelay:
         """Starts a refresh of the given accounts (None: every launcher account). JobRejected when it cannot."""
         if accounts is not None and not (isinstance(accounts, list) and all(isinstance(a, str) for a in accounts)):
             raise JobRejected('Invalid account list')
+        external = self._external_accounts()
+        named_external = sorted(set(accounts or []) & external)
+        if named_external:
+            raise JobRejected(f'External accounts cannot be refreshed: {", ".join(named_external)}')
         self._check_can_start()
-        job = self._start(Job(id=uuid.uuid4().hex, kind='refresh',
-                              accounts=set(accounts if accounts is not None else self.launcher_accounts),
+        scope = set(accounts if accounts is not None else self.launcher_accounts) - external
+        job = self._start(Job(id=uuid.uuid4().hex, kind='refresh', accounts=scope,
                               reason=reason, started_at=self._clock()))
         self._to_distributor({'type': 'start_refresh', 'accounts': accounts})
         return job
@@ -290,6 +300,9 @@ class RestockRelay:
             characters = body.get('characters')
             if not _valid_characters(characters):
                 self._drop(conn, f'invalid characters in {kind}')
+                return
+            if conn.external and self._claims_owner_cid(characters):
+                self._drop(conn, f'{kind} claims a character that belongs to one of the owner\'s accounts')
                 return
             self.accounts.put(conn.account, characters)
             self._to_distributor({'type': 'account_update', 'account': conn.account, 'characters': characters})
@@ -382,6 +395,9 @@ class RestockRelay:
         if kind != 'accounts' and nickname not in job.accounts | job.suppliers | {conn.account}:
             self._drop(conn, f'launcher {kind} for {nickname}, which is not in the job')
             return
+        if kind != 'accounts' and nickname in self._external_accounts():
+            self._drop(conn, f'launcher {kind} for external account {nickname}')
+            return
         if id in self.pending:
             self._drop(conn, f'launcher command id {id} is already pending')
             return
@@ -439,6 +455,12 @@ class RestockRelay:
             self._end_job()
 
     # --- helpers ---
+
+    def _claims_owner_cid(self, characters):
+        """Whether any character is already stored under a non-external account."""
+        external = self._external_accounts()
+        owned = {c['cid'] for n, chars in self.accounts.all().items() if n not in external for c in chars}
+        return any(c['cid'] in owned for c in characters)
 
     @staticmethod
     def _external_accounts():

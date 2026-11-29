@@ -3,6 +3,7 @@ Quartermaster /restock Socket.IO namespace: a thin adapter from Flask-SocketIO e
 
 Refuses every connection unless RESTOCK_ENABLED (env ARMADA_RESTOCK_ENABLED) is set.
 """
+import ipaddress
 import threading
 
 from flask import current_app, request
@@ -25,14 +26,37 @@ def get_relay():
     return current_app.extensions[EXTENSION]
 
 
+def _in_networks(ip, networks):
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    for network in networks:
+        try:
+            if address in ipaddress.ip_network(network, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def client_ip(remote_addr, forwarded, trusted):
+    """
+    The client's address for the failed-login limit. When the peer is a trusted proxy, the last
+    X-Forwarded-For entry (the one that proxy added) is used; earlier entries are client-supplied.
+    """
+    if not remote_addr:
+        return '?'
+    if forwarded and _in_networks(remote_addr, trusted):
+        last = forwarded.split(',')[-1].strip()
+        if last:
+            return last
+    return remote_addr
+
+
 def _client_ip():
-    ip = request.remote_addr or '?'
-    # Behind a local reverse proxy (Caddy, nginx) the client address is the first X-Forwarded-For entry.
-    if ip in ('127.0.0.1', '::1'):
-        forwarded = request.headers.get('X-Forwarded-For', '')
-        if forwarded:
-            ip = forwarded.split(',')[0].strip() or ip
-    return ip
+    return client_ip(request.remote_addr, request.headers.get('X-Forwarded-For', ''),
+                     current_app.config.get('TRUSTED_PROXIES', []))
 
 
 class RestockNamespace(Namespace):
