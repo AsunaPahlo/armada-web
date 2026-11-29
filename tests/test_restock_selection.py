@@ -131,6 +131,28 @@ def test_supplier_stock_reads_fc_credits_and_retainer_kits(db):
     }
 
 
+def test_supplier_stock_falls_back_to_the_supplier_entry_for_fc_and_credits(db):
+    # A supplier usually has no submarines, so Armada's fleet data may not list it: its Supplier Character
+    # entry from the Armada plugin still carries its FC and that FC's credits
+    from app.models.fc_credits_snapshot import FCCreditsSnapshot
+    from app.services.restock.selection import supplier_stock
+    from datetime import date
+    db.session.add(FCCreditsSnapshot(fc_id='222', snapshot_date=date.today(), credits=90_000))
+    db.session.commit()
+    fm = SimpleNamespace(
+        get_data=lambda: [SimpleNamespace(characters=[])],
+        supplier_entries=lambda: [
+            {'cid': '9', 'repair_kits': 0, 'fc_id': '222', 'fc_credits': 1_000},     # snapshot wins (fresher history)
+            {'cid': '10', 'repair_kits': 3, 'fc_id': '333', 'fc_credits': 45_600},   # no snapshot: entry's credits
+            {'cid': '11', 'repair_kits': 1, 'fc_id': '0', 'fc_credits': 0},          # no FC
+        ])
+    assert supplier_stock(fm) == {
+        9: {'fcId': '222', 'fcCredits': 90_000, 'kitsWithRetainers': 0},
+        10: {'fcId': '333', 'fcCredits': 45_600, 'kitsWithRetainers': 3},
+        11: {'fcId': None, 'fcCredits': None, 'kitsWithRetainers': 1},
+    }
+
+
 def test_fc_days_by_cid_maps_characters_to_fc_days():
     chars = [SimpleNamespace(cid=1, fc_id=111), SimpleNamespace(cid='2', fc_id='222'),
              SimpleNamespace(cid=3, fc_id=0), SimpleNamespace(cid=4, fc_id=333)]

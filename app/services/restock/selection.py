@@ -118,25 +118,43 @@ def supplier_stock(fleet_manager):
             return None
         return cid if 0 <= cid < 2 ** 64 else None
 
+    def as_fc(value):
+        text = str(value).strip() if value is not None else ''
+        return text if text and text != '0' else None
+
+    def as_int(value):
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
     fc_by_cid = {}
     for account in fleet_manager.get_data():
         for char in account.characters:
             cid = as_cid(char.cid)
             if cid is not None:
-                fc_by_cid[cid] = str(char.fc_id) if char.fc_id and str(char.fc_id) != '0' else None
+                fc_by_cid[cid] = as_fc(char.fc_id)
+    # The Armada plugin's Supplier Characters: retainer-inclusive kits, and their FC and its credits. Suppliers
+    # usually have no submarines, so the fleet data may not list them at all: their entry is then the only source.
+    kits, entry_credits = {}, {}
+    for entry in fleet_manager.supplier_entries():
+        cid = as_cid(entry.get('cid')) if isinstance(entry, dict) else None
+        if cid is None:
+            continue
+        repair_kits = as_int(entry.get('repair_kits') or 0)
+        if repair_kits is not None:
+            kits[cid] = repair_kits
+        fc_id = as_fc(entry.get('fc_id'))
+        if fc_id and not fc_by_cid.get(cid):
+            fc_by_cid[cid] = fc_id
+        entry_fc_credits = as_int(entry.get('fc_credits'))
+        if fc_id and entry_fc_credits:
+            entry_credits[fc_id] = max(entry_credits.get(fc_id, 0), entry_fc_credits)
     credits = {}
     for fc_id in {f for f in fc_by_cid.values() if f}:
         row = (FCCreditsSnapshot.query.filter_by(fc_id=fc_id)
                .order_by(FCCreditsSnapshot.snapshot_date.desc()).first())
-        credits[fc_id] = int(row.credits) if row else None
-    kits = {}
-    for entry in fleet_manager.supplier_entries():
-        cid = as_cid(entry.get('cid')) if isinstance(entry, dict) else None
-        if cid is not None:
-            try:
-                kits[cid] = int(entry.get('repair_kits') or 0)
-            except (TypeError, ValueError):
-                continue
+        credits[fc_id] = int(row.credits) if row else entry_credits.get(fc_id)
     result = {}
     for cid in set(fc_by_cid) | set(kits):
         fc_id = fc_by_cid.get(cid)
