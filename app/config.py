@@ -5,6 +5,21 @@ import os
 from pathlib import Path
 
 
+def env_flag(name, default=False):
+    """True when the environment variable is 1/true/yes (any case); default when unset."""
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ('1', 'true', 'yes')
+
+
+def trusted_proxies():
+    """Networks whose X-Forwarded-For header is trusted (ARMADA_TRUSTED_PROXIES, comma-separated)."""
+    raw = os.environ.get('ARMADA_TRUSTED_PROXIES', '')
+    entries = [e.strip() for e in raw.split(',') if e.strip()]
+    return entries or ['127.0.0.1/32', '::1/128']
+
+
 class Config:
     """Base configuration class."""
 
@@ -34,3 +49,10 @@ class Config:
     # Initial admin user (only used on first run when no users exist)
     ADMIN_USERNAME = os.environ.get('ARMADA_USERNAME') or 'admin'
     ADMIN_PASSWORD = os.environ.get('ARMADA_PASSWORD') or 'armada'
+
+    # Quartermaster restock control (off by default: never enable on shared/managed installs)
+    RESTOCK_ENABLED = env_flag('ARMADA_RESTOCK_ENABLED')
+    # Public URL shown to admins when creating restock keys (e.g. https://armada.example.com)
+    PUBLIC_URL = os.environ.get('ARMADA_PUBLIC_URL', '')
+    # Reverse proxies whose X-Forwarded-For is trusted for the restock failed-login limit
+    TRUSTED_PROXIES = trusted_proxies()

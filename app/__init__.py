@@ -50,6 +50,9 @@ def create_app(config_name=None):
     def inject_version():
         return {'app_version': __version__}
 
+    from app.utils.csrf import csrf_token
+    app.jinja_env.globals['csrf_token'] = csrf_token
+
     # Register blueprints
     from app.routes.dashboard import dashboard_bp
     from app.routes.api import api_bp
@@ -89,6 +92,9 @@ def create_app(config_name=None):
     app.register_blueprint(reports_bp, url_prefix='/reports')
     app.register_blueprint(credits_bp, url_prefix='/credits')
 
+    from app.routes.restock import restock_bp
+    app.register_blueprint(restock_bp, url_prefix='/restock')
+
     # Create database tables
     with app.app_context():
         # Import models to ensure tables are created
@@ -103,6 +109,7 @@ def create_app(config_name=None):
         from app.models import route_override  # noqa: F401
         from app.models import saved_report  # noqa: F401
         from app.models import fc_credits_snapshot  # noqa: F401
+        from app.models import restock  # noqa: F401
         db.create_all()
 
         # Run migrations for any new columns added to existing tables
@@ -130,6 +137,10 @@ def create_app(config_name=None):
     # Register WebSocket handlers
     from app.routes import websocket
     websocket.register_handlers(socketio)
+
+    # Quartermaster restock relay (/restock namespace; refuses connections unless RESTOCK_ENABLED)
+    from app.routes.restock_ws import init_restock
+    init_restock(app, socketio)
 
     # Initialize background scheduler for nightly tasks
     _init_scheduler(app)
