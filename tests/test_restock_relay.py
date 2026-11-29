@@ -1,4 +1,6 @@
 """Quartermaster restock relay: connections, auth, presence, account data and routing."""
+import pytest
+
 from restock_helpers import io, clock, relay, keys, connect, msg, char  # noqa: F401  (fixtures)
 
 
@@ -156,6 +158,51 @@ def test_malformed_characters_payload_is_dropped(relay, io, keys):
     msg(relay, 'w1', 'armada', {'type': 'chars', 'characters': [{'cid': '12'}]})
     msg(relay, 'w1', 'armada', {'type': 'chars', 'characters': [{'cid': True}]})
     assert relay.accounts.all() == {}
+
+
+def _without(c, key):
+    return {k: v for k, v in c.items() if k != key}
+
+
+_BAD_CHARACTERS = {
+    'no name': _without(char(1), 'name'),
+    'no homeWorld': _without(char(1), 'homeWorld'),
+    'no currentWorld': _without(char(1), 'currentWorld'),
+    'no ceruleum': _without(char(1), 'ceruleum'),
+    'no repairKits': _without(char(1), 'repairKits'),
+    'no hasSubmarines': _without(char(1), 'hasSubmarines'),
+    'negative cid': {**char(1), 'cid': -1},
+    'cid too large': {**char(1), 'cid': 2 ** 64},
+    'float cid': {**char(1), 'cid': 1.0},
+    'null name': {**char(1), 'name': None},
+    'empty name': {**char(1), 'name': ''},
+    'int homeWorld': {**char(1), 'homeWorld': 5},
+    'empty currentWorld': {**char(1), 'currentWorld': ''},
+    'negative ceruleum': {**char(1), 'ceruleum': -1},
+    'bool ceruleum': {**char(1), 'ceruleum': True},
+    'str repairKits': {**char(1), 'repairKits': '3'},
+    'float repairKits': {**char(1), 'repairKits': 2.5},
+    'int hasSubmarines': {**char(1), 'hasSubmarines': 1},
+    'null hasSubmarines': {**char(1), 'hasSubmarines': None},
+}
+
+
+@pytest.mark.parametrize('bad', list(_BAD_CHARACTERS.values()), ids=list(_BAD_CHARACTERS))
+def test_character_with_wrong_shape_rejects_the_whole_report(relay, io, keys, bad):
+    connect(relay, 'd1', keys['dist'])
+    connect(relay, 'w1', keys['worker'])
+    before = len(io.bodies('d1', 'account_update'))
+    msg(relay, 'w1', 'armada', {'type': 'hello', 'nickname': 'x', 'characters': [char(2), bad]})
+    msg(relay, 'w1', 'armada', {'type': 'chars', 'characters': [char(2), bad]})
+    assert relay.accounts.all() == {}
+    assert len(io.bodies('d1', 'account_update')) == before  # nothing forwarded to the distributor
+
+
+def test_character_with_full_shape_is_stored(relay, io, keys):
+    connect(relay, 'w1', keys['worker'])
+    edge = {**char(2 ** 64 - 1), 'repairKits': 7, 'hasSubmarines': False}
+    msg(relay, 'w1', 'armada', {'type': 'chars', 'characters': [edge, char(0)]})
+    assert relay.accounts.all() == {'ThePahlos': [edge, char(0)]}
 
 
 def test_malformed_envelopes_are_dropped(relay, io, keys):

@@ -15,6 +15,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from app.models.restock import RestockKey
+from app.services.restock.settings import settings_error
 from app.utils.logging import get_logger
 
 logger = get_logger('Restock')
@@ -61,10 +62,25 @@ class JobRejected(Exception):
         self.reason = reason
 
 
+def _is_int(value, low, high):
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def _is_text(value):
+    return isinstance(value, str) and value != ''
+
+
+def _valid_character(c):
+    """The plugin's CharacterInfo shape: a report that does not match would break the distributor's decode."""
+    return (isinstance(c, dict)
+            and _is_int(c.get('cid'), 0, 2 ** 64 - 1)
+            and all(_is_text(c.get(k)) for k in ('name', 'homeWorld', 'currentWorld'))
+            and all(_is_int(c.get(k), 0, 2 ** 31 - 1) for k in ('ceruleum', 'repairKits'))
+            and isinstance(c.get('hasSubmarines'), bool))
+
+
 def _valid_characters(characters):
-    return isinstance(characters, list) and all(
-        isinstance(c, dict) and isinstance(c.get('cid'), int) and not isinstance(c.get('cid'), bool)
-        for c in characters)
+    return isinstance(characters, list) and all(_valid_character(c) for c in characters)
 
 
 class RestockRelay:
@@ -342,6 +358,13 @@ class RestockRelay:
                 self._send(conn.sid, 'distributor', {'type': 'request_denied', 'reason': e.reason})
         elif kind == 'request_abort':
             self.abort('ingame')
+        elif kind == 'settings_put':
+            settings = body.get('settings')
+            error = settings_error(settings)
+            if error:
+                self._drop(conn, f'invalid settings: {error}')
+            else:
+                self.settings.put(settings, f'distributor:{conn.key_name}')
         elif kind == 'run_status':
             self.status = (str(body.get('text', '')), bool(body.get('busy')))
         elif kind == 'run_report':

@@ -112,7 +112,8 @@ def test_revoke_marks_key_and_disconnects(admin, monkeypatch):
 
 
 SETTINGS = {'targetTanks': 3000, 'targetKits': 1500, 'included': [1, 2], 'suppliers': [3],
-            'overrides': {'1': {'tanks': 500}}, 'meetingAetheryteId': 8}
+            'overrides': {'1': {'tanks': 500, 'kits': None}}, 'meetingAetheryteId': 8,
+            'stepTimeoutMinutes': 5, 'gatherTimeoutMinutes': 30}
 
 
 def test_settings_import_validates_and_stores(admin):
@@ -128,6 +129,8 @@ def test_settings_import_validates_and_stores(admin):
     {**SETTINGS, 'suppliers': [True]},
     {**SETTINGS, 'targetTanks': -1},
     {**SETTINGS, 'targetKits': '5'},
+    {k: v for k, v in SETTINGS.items() if k != 'gatherTimeoutMinutes'},
+    {**SETTINGS, 'overrides': {'x': {}}},
     [1, 2],
 ])
 def test_settings_import_rejects_invalid(admin, bad):

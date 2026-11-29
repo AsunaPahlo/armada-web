@@ -10,6 +10,7 @@ from app import db
 from app.decorators import admin_required
 from app.models.restock import ROLES, RestockKey
 from app.routes.restock_ws import get_relay
+from app.services.restock.settings import settings_error
 from app.services.restock.stores import SettingsStore
 from app.utils.csrf import csrf_required
 
@@ -63,24 +64,6 @@ def revoke_key(key_id):
     return jsonify({'success': True})
 
 
-def _is_int(v):
-    return isinstance(v, int) and not isinstance(v, bool)
-
-
-def _settings_error(settings):
-    if not isinstance(settings, dict):
-        return 'Settings must be a JSON object'
-    for field in ('included', 'suppliers'):
-        values = settings.get(field, [])
-        if not (isinstance(values, list) and all(_is_int(v) for v in values)):
-            return f'{field} must be a list of character content ids'
-    for field in ('targetTanks', 'targetKits'):
-        value = settings.get(field, 0)
-        if not (_is_int(value) and value >= 0):
-            return f'{field} must be a non-negative whole number'
-    return None
-
-
 @restock_bp.route('/settings/import', methods=['POST'])
 @login_required
 @admin_required
@@ -88,7 +71,7 @@ def _settings_error(settings):
 def import_settings():
     """Stores the restock settings exported from the AutoRestock plugin."""
     settings = request.get_json(silent=True)
-    error = _settings_error(settings)
+    error = settings_error(settings)
     if error:
         return jsonify({'success': False, 'message': error}), 400
     SettingsStore().put(settings, current_user.username)
