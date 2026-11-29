@@ -15,6 +15,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from app.models.restock import RestockKey
+from app.services.restock.settings import settings_error
 from app.utils.logging import get_logger
 
 logger = get_logger('Restock')
@@ -342,6 +343,13 @@ class RestockRelay:
                 self._send(conn.sid, 'distributor', {'type': 'request_denied', 'reason': e.reason})
         elif kind == 'request_abort':
             self.abort('ingame')
+        elif kind == 'settings_put':
+            settings = body.get('settings')
+            error = settings_error(settings)
+            if error:
+                self._drop(conn, f'invalid settings: {error}')
+            else:
+                self.settings.put(settings, f'distributor:{conn.key_name}')
         elif kind == 'run_status':
             self.status = (str(body.get('text', '')), bool(body.get('busy')))
         elif kind == 'run_report':
