@@ -11,6 +11,11 @@
     .restock-run-row { cursor: pointer; }
     .restock-status-text { min-height: 1.5em; }
     #restock-table td, #restock-table th { vertical-align: middle; }
+    .restock-progress-table { max-height: 24rem; overflow-y: auto; }
+    .restock-progress-row-active td { background: rgba(13, 202, 240, 0.12) !important; }
+    .restock-progress-log { max-height: 14rem; overflow-y: auto; font-family: var(--bs-font-monospace);
+        font-size: 0.78rem; background: rgba(0, 0, 0, 0.25); border-radius: 0.25rem; padding: 0.4rem 0.6rem; }
+    .restock-progress-log .log-time { color: var(--bs-secondary-color, #8a8f98); margin-right: 0.6rem; }
 </style>
 {% endblock %}
 
@@ -102,6 +107,31 @@
             </div>
             <div class="col-auto ms-auto small text-muted" id="filter-summary"></div>
         </div>
+    </div>
+</div>
+
+<!-- Current run (filled by restock.js; hidden until there is a run or refresh to show) -->
+<div class="card mb-3 d-none" id="restock-progress">
+    <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <h5 class="mb-0"><i class="bi bi-activity"></i> <span id="progress-title">Current run</span></h5>
+        <span class="small" id="progress-counts"></span>
+    </div>
+    <div class="card-body">
+        <div class="progress mb-2" style="height: 0.9rem;" role="progressbar" id="progress-bar-wrap"
+             aria-label="Characters done" aria-valuemin="0" aria-valuemax="100">
+            <div class="progress-bar bg-info" id="progress-bar" style="width: 0%"></div>
+        </div>
+        <div class="small text-muted mb-2" id="progress-totals"></div>
+        <div class="table-responsive restock-progress-table">
+            <table class="table table-dark table-sm mb-0 small">
+                <thead><tr><th>Character</th><th>Account</th><th>Status</th><th class="text-end">Given</th></tr></thead>
+                <tbody id="progress-rows"></tbody>
+            </table>
+        </div>
+        <div class="d-flex justify-content-between align-items-center mt-3 mb-1">
+            <span class="small text-muted"><i class="bi bi-journal-text"></i> Log (newest first)</span>
+        </div>
+        <div class="restock-progress-log" id="progress-log"></div>
     </div>
 </div>
 

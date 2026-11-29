@@ -58,6 +58,14 @@ Supplier stock in the supply check:
 - **Refresh** asks every account to report its stock again. **Abort** stops the run.
 - The last report of a run is kept and shown on the page.
 
+**Current run.** While a run or refresh is going, a card above the character table shows it live: who started it
+and when, how many characters are done and skipped, a progress bar, tanks and kits given against what the plan
+needs, and one row per character in the order the distributor serves them (done with what it got, skipped with
+the reason, the one being worked on, next, waiting). Characters the distributor skipped before planning show as
+skipped rows at the end. Below is the log of every status line, newest first. The card stays after the run ends
+(with its stop reason, if any) until the next run or refresh starts. It is kept in memory only, so a restart of
+Armada clears it; the finished run is still in Recent runs.
+
 ### Settings
 
 This is where the restock settings live. The plugin's Settings tab only shows them, read-only. Edit the global tank

@@ -13,7 +13,7 @@ from app import db
 from app.decorators import admin_required
 from app.models.restock import ROLES, RestockKey, RestockRun, RestockScheduleEntry
 from app.routes.restock_ws import get_relay, get_restock_scheduler, get_runner
-from app.services.restock.relay import JobRejected
+from app.services.restock.relay import JobRejected, page_progress
 from app.services.restock import selection
 from app.services.restock.selection import character_rows, select_included, supply_check
 from app.services.restock.settings import settings_error
@@ -118,6 +118,7 @@ def api_state():
             'online': online,
             'status': {'text': text, 'busy': busy},
             'job': {'id': job.id, 'kind': job.kind, 'reason': job.reason} if job else None,
+            'progress': page_progress(relay.progress),
             'starting': runner.busy,
             'accounts': _accounts(rows),
             'rows': [_page_row(r) for r in rows],

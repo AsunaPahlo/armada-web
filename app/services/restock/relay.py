@@ -25,6 +25,7 @@ AUTH_TIMEOUT = 10.0
 HEARTBEAT_INTERVAL = 60.0
 JOB_TIMEOUT = 6 * 3600.0
 FORWARDED_LAUNCHER_KINDS = ('launch', 'close', 'status', 'accounts')
+PROGRESS_LOG_LINES = 500
 
 
 @dataclass
@@ -86,15 +87,50 @@ def _valid_characters(characters):
     return isinstance(characters, list) and all(_valid_character(c) for c in characters)
 
 
+PLAN_COUNTS = ('needTanks', 'needKits')
+OUTCOME_COUNTS = ('tanksBefore', 'kitsBefore', 'tanksAfter', 'kitsAfter')
+
+
+def _valid_planned(c):
+    """One run_plan character: {cid, nameWorld, account, needTanks, needKits}."""
+    return (isinstance(c, dict) and _is_int(c.get('cid'), 0, 2 ** 64 - 1)
+            and isinstance(c.get('nameWorld'), str) and isinstance(c.get('account'), str)
+            and all(_is_int(c.get(k), 0, 2 ** 31 - 1) for k in PLAN_COUNTS))
+
+
+def _valid_outcome(o):
+    """One run_outcome: {cid, nameWorld, tanksBefore, kitsBefore, tanksAfter, kitsAfter, skipReason}."""
+    return (isinstance(o, dict) and _is_int(o.get('cid'), 0, 2 ** 64 - 1) and isinstance(o.get('nameWorld'), str)
+            and all(_is_int(o.get(k), 0, 2 ** 31 - 1) for k in OUTCOME_COUNTS)
+            and 'skipReason' in o and (o['skipReason'] is None or isinstance(o['skipReason'], str)))
+
+
+def _utc_iso(when):
+    """A naive UTC datetime as ISO text with a Z, so a browser reads it as UTC."""
+    return when.replace(microsecond=0).isoformat() + 'Z'
+
+
+def page_progress(progress):
+    """The relay's progress for the page: a copy with every content id as a string. None stays None."""
+    if progress is None:
+        return None
+    return {**progress,
+            'plan': [{**c, 'cid': str(c['cid'])} for c in progress['plan']],
+            'outcomes': {str(cid): {**o, 'cid': str(o['cid'])} for cid, o in progress['outcomes'].items()},
+            'log': [dict(e) for e in progress['log']]}
+
+
 class RestockRelay:
 
-    def __init__(self, emit, disconnect, accounts, settings, limiter, clock=time.monotonic):
+    def __init__(self, emit, disconnect, accounts, settings, limiter, clock=time.monotonic,
+                 utcnow=datetime.utcnow):
         self._raw_emit = emit
         self._disconnect = disconnect
         self.accounts = accounts
         self.settings = settings
         self._limiter = limiter
         self._clock = clock
+        self._utcnow = utcnow
         self._conns = {}          # sid -> Connection
         self._by_key = {}         # key_id -> sid
         self._workers = {}        # account -> sid
@@ -105,12 +141,18 @@ class RestockRelay:
         self.launcher_accounts = []
         self.status = ('', False)  # the distributor's last run_status (text, busy)
         self.last_report = None    # {kind, report, reason, ended_at} of the last finished job
+        # The live view of the current (or last) job for the Restock page: {jobId, kind, reason, startedAt, plan,
+        # outcomes {cid: outcome}, log [{at, text}], ended, endedAt, stoppedReason (the report's, or why the job
+        # ended without one; None when it finished)}; times are UTC ISO text. None before the
+        # first job; kept after a job ends until the next one starts.
+        self.progress = None
         self._last_heartbeat = 0.0
         self._restock_end_held = False
         self.lock = threading.RLock()  # held around every call into the relay (Socket.IO handlers, tick, runner)
         self._status_hooks = []
         self._job_end_hooks = []
         self._launcher_reply_hooks = []
+        self._progress_hooks = []
         self._armada_requests = set()  # ids of send_launcher commands awaiting the launcher's reply
 
     # --- hooks ---
@@ -127,6 +169,13 @@ class RestockRelay:
     def on_launcher_reply(self, callback):
         """callback(id, body) for the launcher's reply to a send_launcher command."""
         self._launcher_reply_hooks.append(callback)
+
+    def on_progress(self, callback):
+        """callback(progress) whenever the run progress changes (job start and end, plan, outcome, log line)."""
+        self._progress_hooks.append(callback)
+
+    def _progress_changed(self):
+        self._call(self._progress_hooks, self.progress)
 
     def set_status(self, text, busy):
         """Stores the status line (the distributor's run_status, or the runner's progress) and tells the hooks."""
@@ -337,8 +386,12 @@ class RestockRelay:
 
     def _start(self, job):
         self.job = job
+        self.progress = {'jobId': job.id, 'kind': job.kind, 'reason': job.reason,
+                         'startedAt': _utc_iso(job.started_utc), 'plan': [], 'outcomes': {}, 'log': [],
+                         'ended': False, 'endedAt': None, 'stoppedReason': None}
         logger.info(f"Starting {job.kind} {job.id} ({job.reason}): accounts {sorted(job.accounts)}, "
                     f"suppliers {sorted(job.suppliers)}")
+        self._progress_changed()
         self._launcher_command('restock_begin')
         return job
 
@@ -349,6 +402,13 @@ class RestockRelay:
         self.job = None
         self.pending.clear()
         logger.info(f"Ended {job.kind} {job.id}{': ' + reason_text if reason_text else ''}")
+        if self.progress is not None and self.progress['jobId'] == job.id:
+            self.progress['ended'] = True
+            self.progress['endedAt'] = _utc_iso(self._utcnow())
+            stopped = report.get('stoppedReason') if isinstance(report, dict) else None
+            self.progress['stoppedReason'] = (stopped if isinstance(stopped, str) and stopped
+                                              else reason_text or None)
+            self._progress_changed()
         # A hook closing a client calls hold_restock_end() and ends restock mode itself once the launcher has
         # answered the close (the launcher refuses a close outside restock mode).
         self._restock_end_held = False
@@ -484,7 +544,13 @@ class RestockRelay:
         elif kind == 'distributor_character':
             self._store_distributor_character(conn, body)
         elif kind == 'run_status':
-            self.set_status(str(body.get('text', '')), bool(body.get('busy')))
+            text = str(body.get('text', ''))
+            self._log_progress(text)
+            self.set_status(text, bool(body.get('busy')))
+        elif kind == 'run_plan':
+            self._store_plan(conn, body.get('characters'))
+        elif kind == 'run_outcome':
+            self._store_outcome(conn, body.get('outcome'))
         elif kind == 'run_report':
             if self.job is None:
                 self._drop(conn, 'run_report without a job')
@@ -495,6 +561,47 @@ class RestockRelay:
         else:
             return False
         return True
+
+    def _live_job_progress(self, conn, kind):
+        """The active job's progress for a run_plan / run_outcome from the live distributor; None (dropped) else."""
+        if (conn.sid != self._distributor or self.job is None or self.progress is None
+                or self.progress['jobId'] != self.job.id):
+            self._drop(conn, f'{kind} without a job')
+            return None
+        return self.progress
+
+    def _store_plan(self, conn, characters):
+        progress = self._live_job_progress(conn, 'run_plan')
+        if progress is None:
+            return
+        if not (isinstance(characters, list) and all(_valid_planned(c) for c in characters)):
+            self._drop(conn, 'invalid run_plan')
+            return
+        progress['plan'] = [{k: c[k] for k in ('cid', 'nameWorld', 'account', *PLAN_COUNTS)} for c in characters]
+        self._progress_changed()
+
+    def _store_outcome(self, conn, outcome):
+        progress = self._live_job_progress(conn, 'run_outcome')
+        if progress is None:
+            return
+        if not _valid_outcome(outcome):
+            self._drop(conn, 'invalid run_outcome')
+            return
+        progress['outcomes'][outcome['cid']] = {k: outcome[k] for k in
+                                                ('cid', 'nameWorld', *OUTCOME_COUNTS, 'skipReason')}
+        self._progress_changed()
+
+    def _log_progress(self, text):
+        """Appends a run_status line to the progress log (not a repeat of the last line; the newest 500 kept)."""
+        progress = self.progress
+        if progress is None:
+            return
+        log = progress['log']
+        if log and log[-1]['text'] == text:
+            return
+        log.append({'at': _utc_iso(self._utcnow()), 'text': text})
+        del log[:-PROGRESS_LOG_LINES]
+        self._progress_changed()
 
     def _ingame_selection(self):
         """Every included character on a non-external account (the in-game button's selection)."""

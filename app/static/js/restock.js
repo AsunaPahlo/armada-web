@@ -45,6 +45,16 @@
         });
     }
 
+    /** A UTC ISO time as browser-local clock time: HH:MM, or HH:MM:SS with seconds. */
+    function fmtClock(iso, seconds) {
+        if (!iso) return '—';
+        const d = new Date(iso);
+        if (isNaN(d)) return String(iso);
+        const opts = {hour: '2-digit', minute: '2-digit', hour12: false};
+        if (seconds) opts.second = '2-digit';
+        return d.toLocaleTimeString(undefined, opts);
+    }
+
     function showMessage(el, text, kind) {
         if (!el) return;
         el.classList.remove('d-none', 'alert-success', 'alert-danger', 'alert-warning', 'alert-info');
@@ -149,6 +159,11 @@
                 }
                 if (jobId !== this.lastJobId) this.load();  // a job started or ended: refresh rows and runs
             });
+            socket.on('restock_progress', payload => {
+                if (!this.state) return;
+                this.state.progress = payload.progress;
+                this.renderProgress();
+            });
         }
 
         async load() {
@@ -164,6 +179,7 @@
             document.getElementById('no-settings').classList.toggle('d-none', this.state.settings_stored);
             this.filter.setOptions(this.state.rows);
             this.renderStatus();
+            this.renderProgress();
             this.renderRows();
             this.renderRuns();
         }
@@ -213,6 +229,112 @@
             document.getElementById('btn-refresh').title = online.distributor
                 ? 'Ask every account to report its stock' : 'Refresh needs the distributor to be connected';
             document.getElementById('btn-abort').disabled = !active;
+        }
+
+        /**
+         * The "Current run" card: the distributor's plan in serving order with each character's outcome, the
+         * character it is working on (the first unserved one named in the latest log line), totals and the log.
+         */
+        renderProgress() {
+            const card = document.getElementById('restock-progress');
+            const p = this.state && this.state.progress;
+            if (!p) {
+                card.classList.add('d-none');
+                return;
+            }
+            card.classList.remove('d-none');
+            const outcomes = p.outcomes || {};
+            const log = p.log || [];
+            const plan = p.plan || [];
+            const planned = new Set(plan.map(c => c.cid));
+            // Characters the planner skipped up front are not in the plan: their outcomes show after the planned
+            // ones and count as skipped, but not toward the planned total.
+            const rows = plan.concat(Object.values(outcomes).filter(o => !planned.has(o.cid))
+                .map(o => ({cid: o.cid, nameWorld: o.nameWorld, account: '', needTanks: 0, needKits: 0})));
+            const served = rows.filter(c => outcomes[c.cid] && !outcomes[c.cid].skipReason).length;
+            const skipped = rows.filter(c => outcomes[c.cid] && outcomes[c.cid].skipReason).length;
+            const plannedDone = plan.filter(c => outcomes[c.cid]).length;
+            const given = {tanks: 0, kits: 0};
+            for (const o of Object.values(outcomes)) {
+                given.tanks += Math.max(0, (o.tanksAfter || 0) - (o.tanksBefore || 0));
+                given.kits += Math.max(0, (o.kitsAfter || 0) - (o.kitsBefore || 0));
+            }
+            const need = {tanks: 0, kits: 0};
+            for (const c of plan) {
+                need.tanks += c.needTanks || 0;
+                need.kits += c.needKits || 0;
+            }
+
+            const kind = p.kind === 'refresh' ? 'Refresh' : 'Run';
+            document.getElementById('progress-title').innerHTML =
+                `${p.ended ? `Last ${kind.toLowerCase()}` : `Current ${kind.toLowerCase()}`}` +
+                ` <span class="small text-muted">— started ${esc(fmtClock(p.startedAt, false))} by ${esc(p.reason)}` +
+                `${p.ended ? `, ended ${esc(fmtClock(p.endedAt, false))}` : ''}</span>` +
+                (!p.ended ? ' <span class="badge bg-info text-dark">running</span>'
+                    : p.stoppedReason ? ` <span class="badge bg-warning text-dark">Stopped: ${esc(p.stoppedReason)}</span>`
+                    : ' <span class="badge bg-success">finished</span>');
+            document.getElementById('progress-counts').innerHTML = rows.length
+                ? `<strong>${served} of ${plan.length}</strong> done · ` +
+                  `<span class="${skipped ? 'text-warning' : 'text-muted'}">${skipped} skipped</span>`
+                : '';
+            const pct = plan.length ? Math.round(100 * plannedDone / plan.length) : (p.ended ? 100 : 0);
+            const bar = document.getElementById('progress-bar');
+            bar.style.width = `${pct}%`;
+            bar.classList.toggle('progress-bar-striped', !p.ended);
+            bar.classList.toggle('progress-bar-animated', !p.ended);
+            document.getElementById('progress-bar-wrap').setAttribute('aria-valuenow', String(pct));
+            document.getElementById('progress-totals').textContent = plan.length
+                ? `Tanks given ${fmtNumber(given.tanks)} / ${fmtNumber(need.tanks)} · ` +
+                  `kits given ${fmtNumber(given.kits)} / ${fmtNumber(need.kits)}`
+                : '';
+
+            const latest = log.length ? log[log.length - 1].text : '';
+            const pending = rows.filter(c => !outcomes[c.cid]);
+            const active = p.ended ? null
+                : pending.find(c => c.nameWorld && latest.includes(c.nameWorld)) || null;
+            const next = p.ended || active ? null : pending[0] || null;
+            const body = document.getElementById('progress-rows');
+            if (rows.length === 0) {
+                body.innerHTML = `<tr><td colspan="4" class="text-center text-muted py-3">${
+                    p.ended && p.stoppedReason ? `Stopped before any character was planned: ${esc(p.stoppedReason)}`
+                    : p.kind === 'refresh' ? 'A refresh has no character plan; see the log.'
+                    : p.ended ? 'No characters were planned.' : 'Waiting for the distributor\'s plan…'}</td></tr>`;
+            } else {
+                body.innerHTML = rows.map(c => {
+                    const o = outcomes[c.cid];
+                    let icon, status, givenText = '—', cls = '';
+                    if (o && !o.skipReason) {
+                        icon = '<i class="bi bi-check-circle text-success"></i>';
+                        status = 'done';
+                        givenText = `+${fmtNumber(Math.max(0, o.tanksAfter - o.tanksBefore))} / ` +
+                            `+${fmtNumber(Math.max(0, o.kitsAfter - o.kitsBefore))}`;
+                    } else if (o) {
+                        icon = '<i class="bi bi-x-circle text-warning"></i>';
+                        status = `<span class="text-warning">skipped: ${esc(o.skipReason)}</span>`;
+                    } else if (c === active) {
+                        icon = '<i class="bi bi-play-circle text-info"></i>';
+                        status = `<span class="text-info">${esc(latest.split(' / ').pop())}</span>`;
+                        cls = 'restock-progress-row-active';
+                    } else if (c === next) {
+                        icon = '<i class="bi bi-circle text-info"></i>';
+                        status = 'next';
+                    } else {
+                        icon = '<i class="bi bi-circle text-muted"></i>';
+                        status = `<span class="text-muted">${p.ended ? 'not served' : 'waiting'}</span>`;
+                    }
+                    return `<tr class="${cls}">
+                        <td>${icon} ${esc(c.nameWorld || c.cid)}</td>
+                        <td>${esc(c.account)}</td>
+                        <td>${status}</td>
+                        <td class="text-end">${givenText}</td>
+                    </tr>`;
+                }).join('');
+            }
+            const logEl = document.getElementById('progress-log');
+            logEl.innerHTML = log.length
+                ? log.slice().reverse().map(e =>
+                    `<div><span class="log-time">${esc(fmtClock(e.at, true))}</span>${esc(e.text)}</div>`).join('')
+                : '<span class="text-muted">No status lines yet.</span>';
         }
 
         renderSelection() {

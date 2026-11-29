@@ -4,6 +4,7 @@ Quartermaster /restock Socket.IO namespace: a thin adapter from Flask-SocketIO e
 Refuses every connection unless RESTOCK_ENABLED (env ARMADA_RESTOCK_ENABLED) is set.
 """
 import ipaddress
+import time
 
 from flask import current_app, request
 from flask_login import current_user
@@ -12,7 +13,7 @@ from flask_socketio import Namespace, join_room
 from app import db
 from app.models.restock import RestockRun
 from app.services.restock.ratelimit import AuthRateLimiter
-from app.services.restock.relay import RestockRelay
+from app.services.restock.relay import RestockRelay, page_progress
 from app.services.restock.runner import RestockRunner
 from app.services.restock.stores import AccountStore, SettingsStore
 from app.utils.logging import get_logger
@@ -73,6 +74,38 @@ class RunHistory:
         else:
             message, severity = 'Restock finished: {} characters, {} tanks, {} kits'.format(*totals), 'info'
         self._notify(message, severity)
+
+
+class ProgressPusher:
+    """
+    Progress hook: sends the run progress to the admin pages at most once per `interval` seconds. A change inside
+    the interval schedules one trailing send (schedule(wait, fn)), which carries the state at that time, so the
+    last state is always sent. send(state) gets snapshot()'s result.
+    """
+
+    def __init__(self, send, snapshot, schedule, clock=time.monotonic, interval=0.5):
+        self._send, self._snapshot, self._schedule = send, snapshot, schedule
+        self._clock, self._interval = clock, interval
+        self._last = None
+        self._scheduled = False
+
+    def __call__(self, *_):
+        if self._scheduled:
+            return  # the trailing send carries this change
+        wait = 0 if self._last is None else self._last + self._interval - self._clock()
+        if wait <= 0:
+            self._push()
+        else:
+            self._scheduled = True
+            self._schedule(wait, self.flush)
+
+    def flush(self):
+        self._scheduled = False
+        self._push()
+
+    def _push(self):
+        self._last = self._clock()
+        self._send(self._snapshot())
 
 
 def _in_networks(ip, networks):
@@ -194,6 +227,29 @@ def init_restock(app, socketio):
     relay.on_status(emit_status)
     relay.on_job_end(RunHistory(notify))
     relay.on_job_end(emit_status)
+
+    def emit_progress(progress):
+        socketio.emit('restock_progress', {'progress': progress}, to=ADMIN_ROOM, namespace='/')
+
+    def progress_snapshot():
+        with relay.lock:
+            return page_progress(relay.progress)
+
+    def schedule(wait, fn):
+        """Runs fn after `wait` seconds in a background task (at once under test)."""
+        if app.testing:
+            fn()
+            return
+
+        def later():
+            socketio.sleep(wait)
+            try:
+                fn()
+            except Exception:
+                logger.exception('Restock progress push failed')
+        socketio.start_background_task(later)
+
+    relay.on_progress(ProgressPusher(emit_progress, progress_snapshot, schedule))
 
     @socketio.on('join_restock')
     def join_restock(*_):
