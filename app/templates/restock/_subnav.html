@@ -1,0 +1,9 @@
+<div class="btn-group" role="group" aria-label="Restock pages">
+    <a href="{{ url_for('restock.index') }}"
+       class="btn btn-sm {% if request.endpoint == 'restock.index' %}btn-primary{% else %}btn-outline-secondary{% endif %}">
+        <i class="bi bi-box-seam"></i> Restock
+    </a>
+    <a href="{{ url_for('restock.keys') }}" class="btn btn-sm btn-outline-secondary">
+        <i class="bi bi-shield-lock"></i> Keys
+    </a>
+</div>

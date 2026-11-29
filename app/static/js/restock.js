@@ -1,0 +1,418 @@
+/**
+ * Quartermaster restock: shared helpers (window.Restock) and the Restock page.
+ *
+ * Content ids are 64-bit and always handled as strings here: a JavaScript Number cannot hold them exactly.
+ */
+(function () {
+    'use strict';
+
+    const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+
+    function esc(value) {
+        return String(value ?? '').replace(/[&<>"']/g, c => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[c]));
+    }
+
+    async function post(url, body) {
+        const resp = await fetch(url, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfMeta ? csrfMeta.content : ''},
+            body: JSON.stringify(body || {}),
+        });
+        let data;
+        try {
+            data = await resp.json();
+        } catch (e) {
+            data = {success: false, message: `Request failed (${resp.status})`};
+        }
+        return data;
+    }
+
+    function levelClass(level) {
+        return `restock-level-${level}`;
+    }
+
+    function fmtNumber(n) {
+        return Number(n || 0).toLocaleString();
+    }
+
+    function fmtTime(iso) {
+        if (!iso) return '—';
+        const d = new Date(iso);
+        return isNaN(d) ? iso : d.toLocaleString(undefined, {
+            month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
+        });
+    }
+
+    function showMessage(el, text, kind) {
+        if (!el) return;
+        el.className = `alert alert-${kind} mt-3 mb-0 py-2`;
+        el.textContent = text;
+        clearTimeout(el._hideTimer);
+        el._hideTimer = setTimeout(() => el.classList.add('d-none'), 8000);
+    }
+
+    /**
+     * The filter bar shared by the Restock and Settings pages. ids: account, region, search, tanks, kits (element
+     * ids). onChange is called whenever a filter changes.
+     */
+    class RowFilter {
+        constructor(ids, onChange) {
+            this.el = {};
+            for (const [name, id] of Object.entries(ids)) this.el[name] = document.getElementById(id);
+            for (const el of Object.values(this.el)) {
+                if (el) el.addEventListener(el.type === 'search' ? 'input' : 'change', onChange);
+            }
+        }
+
+        /** Fills the account and region selects, keeping the current choice. */
+        setOptions(rows) {
+            const fill = (select, values, allLabel) => {
+                if (!select) return;
+                const current = select.value;
+                select.innerHTML = `<option value="">${allLabel}</option>` +
+                    values.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+                select.value = values.includes(current) ? current : '';
+            };
+            fill(this.el.account, [...new Set(rows.map(r => r.account))].sort(), 'All accounts');
+            fill(this.el.region, [...new Set(rows.map(r => r.region))].sort(), 'All regions');
+        }
+
+        matches(row) {
+            const e = this.el;
+            if (e.account && e.account.value && row.account !== e.account.value) return false;
+            if (e.region && e.region.value && row.region !== e.region.value) return false;
+            if (e.tanks && e.tanks.checked && row.ceruleum >= row.targetTanks) return false;
+            if (e.kits && e.kits.checked && row.repairKits >= row.targetKits) return false;
+            const q = e.search ? e.search.value.trim().toLowerCase() : '';
+            if (q && !`${row.name} ${row.homeWorld} ${row.account}`.toLowerCase().includes(q)) return false;
+            return true;
+        }
+    }
+
+    window.Restock = {esc, post, levelClass, fmtNumber, fmtTime, showMessage, RowFilter};
+
+    // --- the Restock page ---
+
+    const POLL_MS = 15000;
+
+    class RestockPage {
+        constructor() {
+            this.state = null;
+            this.ticks = new Map();       // cid -> ticked, where the person changed the default
+            this.collapsed = new Set();   // collapsed account groups
+            this.openRuns = new Set();    // expanded run ids
+            this.lastJobId = null;
+            this.message = document.getElementById('restock-message');
+            this.filter = new RowFilter({account: 'filter-account', region: 'filter-region', search: 'filter-search',
+                                         tanks: 'filter-tanks', kits: 'filter-kits'}, () => this.renderRows());
+            document.getElementById('btn-run').addEventListener('click', () => this.run());
+            document.getElementById('btn-refresh').addEventListener('click', () => this.refresh(null));
+            document.getElementById('btn-abort').addEventListener('click', () => this.abort());
+            document.getElementById('restock-rows').addEventListener('click', e => this.onTableClick(e));
+            document.getElementById('restock-rows').addEventListener('change', e => this.onTableChange(e));
+            document.getElementById('restock-runs').addEventListener('click', e => this.onRunsClick(e));
+            this.connectSocket();
+            this.load();
+            setInterval(() => this.load(), POLL_MS);
+        }
+
+        connectSocket() {
+            const socket = (window.armada && window.armada.socket) ||
+                (typeof io === 'function' ? io({transports: ['websocket', 'polling']}) : null);
+            if (!socket) return;
+            const join = () => socket.emit('join_restock');
+            socket.on('connect', join);  // rooms are lost on reconnect
+            if (socket.connected) join();
+            socket.on('restock_status', payload => {
+                const jobId = payload.job ? payload.job.id : null;
+                if (this.state) {
+                    this.state.status = {text: payload.text, busy: payload.busy};
+                    this.state.job = payload.job;
+                    this.renderStatus();
+                }
+                if (jobId !== this.lastJobId) this.load();  // a job started or ended: refresh rows and runs
+            });
+        }
+
+        async load() {
+            try {
+                const resp = await fetch('/restock/api/state', {headers: {'Accept': 'application/json'}});
+                if (!resp.ok) return;
+                this.state = await resp.json();
+            } catch (e) {
+                console.error('[Restock] state failed', e);
+                return;
+            }
+            this.lastJobId = this.state.job ? this.state.job.id : null;
+            document.getElementById('no-settings').classList.toggle('d-none', this.state.settings_stored);
+            this.filter.setOptions(this.state.rows);
+            this.renderStatus();
+            this.renderRows();
+            this.renderRuns();
+        }
+
+        // --- selection ---
+
+        static defaultTick(row) {
+            return row.included && row.hasSubmarines && !row.supplier && !row.external;
+        }
+
+        isTicked(row) {
+            if (row.supplier) return false;
+            return this.ticks.has(row.cid) ? this.ticks.get(row.cid) : RestockPage.defaultTick(row);
+        }
+
+        selectedRows() {
+            return this.state ? this.state.rows.filter(r => this.isTicked(r)) : [];
+        }
+
+        // --- rendering ---
+
+        renderStatus() {
+            const s = this.state;
+            const online = s.online;
+            const presence = (id, on, label) => {
+                const el = document.getElementById(id);
+                el.className = `badge ${on ? 'bg-success' : 'bg-secondary'}`;
+                el.lastChild.textContent = ` ${label}`;
+            };
+            presence('presence-distributor', online.distributor, `Distributor ${online.distributor ? 'online' : 'offline'}`);
+            presence('presence-launcher', online.launcher, `Launcher ${online.launcher ? 'online' : 'offline'}`);
+            presence('presence-workers', online.workers.length > 0, `Workers: ${online.workers.length}`);
+            document.getElementById('presence-workers').title = online.workers.join(', ') || 'No workers connected';
+
+            const active = Boolean(s.job) || s.starting;
+            const busy = active || s.status.busy;
+            document.getElementById('status-spinner').classList.toggle('d-none', !busy);
+            const text = document.getElementById('status-text');
+            text.textContent = s.status.text || (s.starting ? 'Starting the distributor…' : 'Idle');
+            text.className = s.status.text || s.starting ? '' : 'text-muted';
+            const job = document.getElementById('status-job');
+            job.classList.toggle('d-none', !s.job);
+            if (s.job) job.textContent = `${s.job.kind}: ${s.job.reason}`;
+
+            document.getElementById('btn-run').disabled = active || this.selectedRows().length === 0;
+            document.getElementById('btn-refresh').disabled = active || !online.distributor;
+            document.getElementById('btn-refresh').title = online.distributor
+                ? 'Ask every account to report its stock' : 'Refresh needs the distributor to be connected';
+            document.getElementById('btn-abort').disabled = !active;
+        }
+
+        renderSelection() {
+            const selected = this.selectedRows();
+            document.getElementById('run-count').textContent = selected.length;
+            const need = {tanks: 0, kits: 0};
+            for (const r of selected) {
+                need.tanks += Math.max(0, r.targetTanks - r.ceruleum);
+                need.kits += Math.max(0, r.targetKits - r.repairKits);
+            }
+            const suppliers = this.state.rows.filter(r => r.supplier && !r.external);
+            const hold = {
+                tanks: suppliers.reduce((n, r) => n + r.ceruleum, 0),
+                kits: suppliers.reduce((n, r) => n + r.repairKits, 0),
+            };
+            document.getElementById('supply-line').innerHTML =
+                `Needed: <strong>${fmtNumber(need.tanks)}</strong> tanks / <strong>${fmtNumber(need.kits)}</strong> kits` +
+                ` — suppliers hold <strong>${fmtNumber(hold.tanks)}</strong> / <strong>${fmtNumber(hold.kits)}</strong>`;
+            document.getElementById('supply-warning').classList.toggle(
+                'd-none', need.tanks <= hold.tanks && need.kits <= hold.kits);
+            this.renderStatus();
+        }
+
+        renderRows() {
+            if (!this.state) return;
+            const body = document.getElementById('restock-rows');
+            const rows = this.state.rows;
+            if (rows.length === 0) {
+                body.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4">No characters reported yet. ' +
+                    'Workers report their characters when they connect; use Refresh to ask them.</td></tr>';
+                this.renderSelection();
+                document.getElementById('filter-summary').textContent = '';
+                return;
+            }
+            const accounts = new Map(this.state.accounts.map(a => [a.name, a]));
+            const groups = new Map();
+            for (const r of rows) {
+                if (!this.filter.matches(r)) continue;
+                if (!groups.has(r.account)) groups.set(r.account, []);
+                groups.get(r.account).push(r);
+            }
+            const active = Boolean(this.state.job) || this.state.starting;
+            let html = '';
+            let shown = 0;
+            for (const [name, members] of groups) {
+                shown += members.length;
+                const account = accounts.get(name) || {online: false, external: false};
+                const collapsed = this.collapsed.has(name);
+                const tickable = members.filter(r => !r.supplier);
+                const ticked = tickable.filter(r => this.isTicked(r)).length;
+                const all = tickable.length > 0 && ticked === tickable.length;
+                html += `<tr class="restock-group-row ${collapsed ? 'collapsed' : ''}" data-account="${esc(name)}">
+                    <td><input class="form-check-input" type="checkbox" data-group="${esc(name)}"
+                        ${all ? 'checked' : ''} ${tickable.length === 0 ? 'disabled' : ''}
+                        title="Tick or untick every shown character of this account"></td>
+                    <td colspan="4"><i class="bi bi-chevron-down me-1"></i><strong>${esc(name)}</strong>
+                        <span class="badge ${account.online ? 'bg-success' : 'bg-dark border'} ms-2">
+                            ${account.online ? 'online' : 'offline'}</span>
+                        ${account.external ? '<span class="badge bg-info text-dark ms-1">friend</span>' : ''}
+                        <span class="text-muted small ms-2">${ticked}/${tickable.length} selected</span></td>
+                    <td class="text-end">${account.external ? '' : `<button class="btn btn-sm btn-outline-info py-0"
+                        data-refresh="${esc(name)}" ${active || !this.state.online.distributor ? 'disabled' : ''}
+                        title="Refresh this account"><i class="bi bi-arrow-repeat"></i></button>`}</td>
+                </tr>`;
+                if (collapsed) continue;
+                for (const r of members) html += this.rowHtml(r);
+            }
+            body.innerHTML = html ||
+                '<tr><td colspan="6" class="text-center text-muted py-4">No characters match the filters.</td></tr>';
+            for (const box of body.querySelectorAll('input[data-group]')) {
+                const name = box.dataset.group;
+                const tickable = (groups.get(name) || []).filter(r => !r.supplier);
+                const ticked = tickable.filter(r => this.isTicked(r)).length;
+                box.indeterminate = ticked > 0 && ticked < tickable.length;
+            }
+            document.getElementById('filter-summary').textContent =
+                `Showing ${shown} of ${rows.length} characters · ${this.selectedRows().length} selected`;
+            this.renderSelection();
+        }
+
+        rowHtml(r) {
+            const badges = [];
+            if (r.supplier) badges.push('<span class="badge bg-warning text-dark">supplier</span>');
+            if (r.external) badges.push('<span class="badge bg-info text-dark">friend</span>');
+            if (!r.hasSubmarines) badges.push('<span class="badge bg-secondary">no subs</span>');
+            if (!r.included && !r.supplier && !r.external) badges.push('<span class="badge bg-dark border">not included</span>');
+            const stock = (count, target, level) =>
+                `<span class="${levelClass(level)}">${fmtNumber(count)}</span>` +
+                `<span class="restock-target"> / ${fmtNumber(target)}</span>`;
+            return `<tr>
+                <td><input class="form-check-input" type="checkbox" data-cid="${esc(r.cid)}"
+                    ${this.isTicked(r) ? 'checked' : ''} ${r.supplier ? 'disabled title="Suppliers give stock"' : ''}></td>
+                <td>${esc(r.name)} <span class="text-muted small">@${esc(r.homeWorld)}</span></td>
+                <td><span class="badge bg-dark border">${esc(r.region)}</span></td>
+                <td class="text-end">${stock(r.ceruleum, r.targetTanks, r.tankLevel)}</td>
+                <td class="text-end">${stock(r.repairKits, r.targetKits, r.kitLevel)}</td>
+                <td class="text-end">${badges.join(' ')}</td>
+            </tr>`;
+        }
+
+        renderRuns() {
+            const body = document.getElementById('restock-runs');
+            const runs = this.state.runs;
+            if (runs.length === 0) {
+                body.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-4">No runs yet.</td></tr>';
+                return;
+            }
+            body.innerHTML = runs.map(run => {
+                const open = this.openRuns.has(run.id);
+                const result = run.stopped_reason
+                    ? `<span class="badge bg-warning text-dark" title="${esc(run.stopped_reason)}">stopped</span>
+                       <span class="small text-muted">${esc(run.stopped_reason)}</span>`
+                    : '<span class="badge bg-success">finished</span>';
+                let html = `<tr class="restock-run-row" data-run="${run.id}">
+                    <td><i class="bi ${open ? 'bi-chevron-down' : 'bi-chevron-right'}"></i></td>
+                    <td class="small">${esc(fmtTime(run.ended_at))}</td>
+                    <td>${esc(run.kind)}</td>
+                    <td class="small">${esc(run.reason)}</td>
+                    <td class="text-end">${run.characters}</td>
+                    <td class="text-end">${fmtNumber(run.tanks_given)}</td>
+                    <td class="text-end">${fmtNumber(run.kits_given)}</td>
+                    <td>${result}</td>
+                </tr>`;
+                if (open) html += `<tr><td></td><td colspan="7">${this.outcomesHtml(run)}</td></tr>`;
+                return html;
+            }).join('');
+        }
+
+        outcomesHtml(run) {
+            if (run.outcomes.length === 0) return '<span class="text-muted small">No characters in this report.</span>';
+            const change = (before, after) => {
+                const diff = (after || 0) - (before || 0);
+                return `${fmtNumber(before)} → ${fmtNumber(after)}` +
+                    (diff > 0 ? ` <span class="restock-level-good small">+${fmtNumber(diff)}</span>` : '');
+            };
+            return `<table class="table table-dark table-sm mb-0 small">
+                <thead><tr><th>Character</th><th class="text-end">Tanks</th><th class="text-end">Kits</th><th>Note</th></tr></thead>
+                <tbody>${run.outcomes.map(o => `<tr>
+                    <td>${esc(o.nameWorld || o.cid)}</td>
+                    <td class="text-end">${change(o.tanksBefore, o.tanksAfter)}</td>
+                    <td class="text-end">${change(o.kitsBefore, o.kitsAfter)}</td>
+                    <td class="text-muted">${esc(o.skipReason || '')}</td>
+                </tr>`).join('')}</tbody></table>`;
+        }
+
+        // --- events ---
+
+        onTableClick(e) {
+            const refresh = e.target.closest('[data-refresh]');
+            if (refresh) {
+                e.stopPropagation();
+                this.refresh([refresh.dataset.refresh]);
+                return;
+            }
+            if (e.target.closest('input')) return;
+            const group = e.target.closest('.restock-group-row');
+            if (!group) return;
+            const name = group.dataset.account;
+            if (this.collapsed.has(name)) this.collapsed.delete(name); else this.collapsed.add(name);
+            this.renderRows();
+        }
+
+        onTableChange(e) {
+            const box = e.target;
+            if (box.dataset.cid !== undefined) {
+                this.ticks.set(box.dataset.cid, box.checked);
+            } else if (box.dataset.group !== undefined) {
+                for (const r of this.state.rows) {
+                    if (r.account === box.dataset.group && !r.supplier && this.filter.matches(r)) {
+                        this.ticks.set(r.cid, box.checked);
+                    }
+                }
+            }
+            this.renderRows();
+        }
+
+        onRunsClick(e) {
+            const row = e.target.closest('[data-run]');
+            if (!row) return;
+            const id = Number(row.dataset.run);
+            if (this.openRuns.has(id)) this.openRuns.delete(id); else this.openRuns.add(id);
+            this.renderRuns();
+        }
+
+        async run() {
+            const selected = this.selectedRows();
+            if (selected.length === 0) return;
+            const external = [...new Set(selected.filter(r => r.external).map(r => r.account))];
+            let question = `Restock ${selected.length} character${selected.length === 1 ? '' : 's'} now?`;
+            if (external.length) question += `\n\nIncludes friend accounts: ${external.join(', ')}.`;
+            if (!this.state.online.distributor) question += "\n\nThe distributor is offline: Armada will ask the launcher to start it first.";
+            if (!confirm(question)) return;
+            document.getElementById('btn-run').disabled = true;
+            const data = await post('/restock/api/run', {cids: selected.map(r => r.cid), include_external: external});
+            showMessage(this.message, data.message || (data.success ? 'Run started' : 'Could not start'),
+                data.success ? 'success' : 'danger');
+            this.load();
+        }
+
+        async refresh(accounts) {
+            const data = await post('/restock/api/refresh', accounts ? {accounts} : {});
+            showMessage(this.message, data.message || (data.success ? 'Refresh started' : 'Could not refresh'),
+                data.success ? 'success' : 'danger');
+            this.load();
+        }
+
+        async abort() {
+            if (!confirm('Abort the current run?')) return;
+            const data = await post('/restock/api/abort');
+            showMessage(this.message, data.message || 'Abort requested', data.success ? 'warning' : 'danger');
+            this.load();
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        if (document.getElementById('restock-table')) window.restockPage = new RestockPage();
+    });
+})();

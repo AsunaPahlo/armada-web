@@ -1,0 +1,200 @@
+"""Quartermaster restock: the Restock, Settings and Schedule pages and their JSON APIs."""
+import re
+
+import pytest
+
+from restock_helpers import char
+
+BIG = 18014398509481985  # above 2**53: a JavaScript Number would round it
+SETTINGS = {'targetTanks': 1000, 'targetKits': 500, 'included': [1, BIG], 'suppliers': [5],
+            'overrides': {str(BIG): {'tanks': 2000, 'kits': None}}, 'meetingAetheryteId': 8,
+            'stepTimeoutMinutes': 5, 'gatherTimeoutMinutes': 30}
+
+
+def _login(client, role='admin'):
+    from app.models.user import User
+    from app import db as _db
+    username = f'tester-{role}'
+    if not User.query.filter_by(username=username).first():
+        u = User(username=username, role=role)
+        u.set_password('testpass')
+        _db.session.add(u)
+        _db.session.commit()
+    client.post('/auth/login', data={'username': username, 'password': 'testpass'}, follow_redirects=True)
+
+
+def _token(client, page='/restock/'):
+    html = client.get(page).get_data(as_text=True)
+    return re.search(r'name="csrf-token" content="([0-9a-f]+)"', html).group(1)
+
+
+def _post(client, url, json, token=None):
+    headers = {'X-CSRF-Token': token} if token else {}
+    return client.post(url, json=json, headers=headers)
+
+
+@pytest.fixture
+def enabled(app):
+    app.config['RESTOCK_ENABLED'] = True
+    return app
+
+
+@pytest.fixture
+def admin(client, enabled, db):
+    _login(client)
+    return client
+
+
+@pytest.fixture
+def stocked(enabled, db):
+    """Settings stored; ThePahlos (1, BIG, supplier 5) and the friend's FriendAcct (7) reported."""
+    from app.models.restock import RestockKey
+    from app.routes.restock_ws import get_relay
+    key, _ = RestockKey.create('Friend', 'worker', 'FriendAcct', True, 'admin')
+    db.session.add(key)
+    db.session.commit()
+    relay = get_relay()
+    low = {**char(1, 'Low', 'Cerberus'), 'ceruleum': 600, 'repairKits': 100}
+    big = {**char(BIG, 'Big', 'Cerberus'), 'ceruleum': 2000, 'repairKits': 500}
+    supplier = {**char(5, 'Supply', 'Cerberus'), 'ceruleum': 9000, 'repairKits': 4000}
+    relay.accounts.put('ThePahlos', [low, big, supplier])
+    relay.accounts.put('FriendAcct', [{**char(7, 'Pal', 'Phoenix'), 'ceruleum': 0, 'repairKits': 0}])
+    relay.settings.put(SETTINGS, 'admin')
+    return relay
+
+
+PAGE_ROUTES = [('get', '/restock/'), ('get', '/restock/api/state'), ('post', '/restock/api/run'),
+               ('post', '/restock/api/refresh'), ('post', '/restock/api/abort')]
+
+
+@pytest.mark.parametrize('method,url', PAGE_ROUTES)
+def test_restock_pages_404_when_disabled(client, app, db, method, url):
+    _login(client)
+    assert getattr(client, method)(url).status_code == 404
+
+
+@pytest.mark.parametrize('method,url', PAGE_ROUTES)
+def test_restock_pages_admin_only(client, enabled, db, method, url):
+    response = getattr(client, method)(url)
+    assert response.status_code in (302, 401)
+    _login(client, role='readonly')
+    response = getattr(client, method)(url, json={}) if method == 'post' else client.get(url)
+    assert response.status_code in (302, 403)
+    assert 'ThePahlos' not in response.get_data(as_text=True)
+
+
+def test_state_api_contents(admin, stocked):
+    from app import db
+    from app.models.restock import RestockRun
+    from datetime import datetime
+    for i in range(22):
+        RestockRun.record('run', f'manual:{i}', datetime.utcnow(), {'outcomes': [
+            {'cid': BIG, 'nameWorld': 'Big@Cerberus', 'tanksBefore': 0, 'kitsBefore': 0, 'tanksAfter': 10,
+             'kitsAfter': 5, 'skipReason': None}], 'stoppedReason': None})
+    db.session.commit()
+
+    data = admin.get('/restock/api/state').get_json()
+    rows = {r['cid']: r for r in data['rows']}
+    assert set(rows) == {'1', str(BIG), '5', '7'}  # cids are strings
+    big = rows[str(BIG)]
+    assert (big['included'], big['targetTanks'], big['tankLevel'], big['kitLevel']) == (True, 2000, 'good', 'good')
+    assert (rows['1']['tankLevel'], rows['1']['kitLevel'], rows['1']['region']) == ('low', 'critical', 'EU')
+    assert rows['5']['supplier'] is True
+    assert rows['7']['external'] is True and rows['7']['included'] is False
+    accounts = {a['name']: a for a in data['accounts']}
+    assert accounts['FriendAcct']['external'] is True and accounts['ThePahlos']['external'] is False
+    assert accounts['ThePahlos']['online'] is False
+    assert data['online'] == {'distributor': False, 'launcher': False, 'workers': []}
+    assert data['status'] == {'text': '', 'busy': False} and data['job'] is None
+    # default selection: included, has subs, not supplier, not external -> 1 and BIG
+    assert data['supply'] == {'needTanks': 400, 'needKits': 400, 'supplierTanks': 9000, 'supplierKits': 4000}
+    assert len(data['runs']) == 20 and data['runs'][0]['reason'] == 'manual:21'
+    assert data['runs'][0]['outcomes'][0]['cid'] == str(BIG)
+
+
+def test_state_api_without_settings(admin, db):
+    data = admin.get('/restock/api/state').get_json()
+    assert data['rows'] == [] and data['settings_stored'] is False
+
+
+def test_run_api_passes_selection_and_external_ticks(admin, stocked, monkeypatch):
+    from app.routes.restock_ws import get_runner
+    calls = []
+
+    def start(cids, reason, include_external=frozenset(), unattended=False):
+        calls.append((cids, reason, include_external, unattended))
+        return True, 'Run started'
+
+    monkeypatch.setattr(get_runner(), 'start', start)
+    token = _token(admin)
+    response = _post(admin, '/restock/api/run', {'cids': ['1', str(BIG), '7'], 'include_external': ['FriendAcct']},
+                     token)
+    assert response.get_json() == {'success': True, 'message': 'Run started'}
+    assert calls == [({1, BIG, 7}, 'manual:tester-admin', {'FriendAcct'}, True)]
+
+    monkeypatch.setattr(get_runner(), 'start', lambda *a, **k: (False, 'A run or refresh is already in progress'))
+    response = _post(admin, '/restock/api/run', {'cids': ['1']}, token)
+    assert response.status_code == 409
+    assert response.get_json() == {'success': False, 'message': 'A run or refresh is already in progress'}
+
+
+@pytest.mark.parametrize('body', [{}, {'cids': []}, {'cids': [1.5]}, {'cids': ['x']}, {'cids': ['1'],
+                                  'include_external': 'FriendAcct'}, [1]])
+def test_run_api_rejects_invalid_selection(admin, stocked, body):
+    response = _post(admin, '/restock/api/run', body, _token(admin))
+    assert response.status_code == 400 and response.get_json()['success'] is False
+
+
+def test_run_api_requires_csrf(admin, stocked, monkeypatch):
+    from app.routes.restock_ws import get_runner
+    calls = []
+    monkeypatch.setattr(get_runner(), 'start', lambda *a, **k: calls.append(a) or (True, ''))
+    for url in ('/restock/api/run', '/restock/api/refresh', '/restock/api/abort'):
+        assert _post(admin, url, {'cids': ['1']}).status_code == 403
+        assert _post(admin, url, {'cids': ['1']}, 'bad').status_code == 403
+    assert calls == []
+
+
+def test_refresh_api_starts_refresh_or_reports_why_not(admin, stocked, monkeypatch):
+    from app.routes.restock_ws import get_relay
+    token = _token(admin)
+    response = _post(admin, '/restock/api/refresh', {}, token)
+    assert response.status_code == 409
+    assert response.get_json()['message'] == 'The distributor is not connected'
+    calls = []
+    monkeypatch.setattr(get_relay(), 'begin_refresh', lambda accounts, reason: calls.append((accounts, reason)))
+    assert _post(admin, '/restock/api/refresh', {'accounts': ['ThePahlos']}, token).get_json()['success'] is True
+    assert _post(admin, '/restock/api/refresh', {}, token).get_json()['success'] is True
+    assert calls == [(['ThePahlos'], 'manual:tester-admin'), (None, 'manual:tester-admin')]
+
+
+def test_abort_api_aborts_job_and_runner(admin, stocked, monkeypatch):
+    from app.routes.restock_ws import get_relay, get_runner
+    relay, runner = get_relay(), get_runner()
+    token = _token(admin)
+    assert _post(admin, '/restock/api/abort', {}, token).status_code == 409  # nothing to abort
+    relay_aborts, runner_aborts = [], []
+    monkeypatch.setattr(relay, 'abort', lambda reason: relay_aborts.append(reason) or True)
+    monkeypatch.setattr(runner, 'abort', lambda reason='manual': runner_aborts.append(reason) or True)
+    monkeypatch.setattr(relay, 'job', object())
+    monkeypatch.setattr(runner, 'busy', True)
+    assert _post(admin, '/restock/api/abort', {}, token).get_json()['success'] is True
+    assert relay_aborts == ['web:tester-admin'] and runner_aborts == ['web:tester-admin']
+
+
+def test_restock_page_renders_with_script(admin, stocked):
+    page = admin.get('/restock/').get_data(as_text=True)
+    assert 'js/restock.js' in page and 'restock-table' in page
+
+
+def test_nav_entry_only_for_admin_when_enabled(client, app, db):
+    _login(client)
+    page = client.get('/', follow_redirects=True).get_data(as_text=True)
+    assert 'href="/restock/"' not in page and 'restock.js' not in page
+    app.config['RESTOCK_ENABLED'] = True
+    page = client.get('/', follow_redirects=True).get_data(as_text=True)
+    assert 'href="/restock/"' in page
+    client.get('/auth/logout')
+    _login(client, role='readonly')
+    page = client.get('/', follow_redirects=True).get_data(as_text=True)
+    assert '/restock/' not in page
