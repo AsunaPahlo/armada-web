@@ -12,6 +12,10 @@ bind = f"0.0.0.0:{os.environ.get('ARMADA_PORT', '5000')}"
 workers = 1
 worker_class = "geventwebsocket.gunicorn.workers.GeventWebSocketWorker"
 
+# Optional TLS straight from gunicorn (otherwise put a reverse proxy such as Caddy in front)
+certfile = os.environ.get('ARMADA_TLS_CERT') or None
+keyfile = os.environ.get('ARMADA_TLS_KEY') or None
+
 # Timeout (increase for long-running WebSocket connections)
 timeout = 120
 keepalive = 5
