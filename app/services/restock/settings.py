@@ -39,4 +39,10 @@ def settings_error(settings):
     for field in ('meetingAetheryteId', 'stepTimeoutMinutes', 'gatherTimeoutMinutes'):
         if not _is_positive(settings.get(field)):
             return f'{field} must be a positive whole number'
+    cid = settings.get('distributorCid')
+    if cid is not None and not _is_count(cid):
+        return 'distributorCid must be null or a non-negative whole number'
+    name = settings.get('distributorName')
+    if name is not None and not isinstance(name, str):
+        return 'distributorName must be null or a string'
     return None
