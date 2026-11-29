@@ -290,9 +290,12 @@
 
             const latest = log.length ? log[log.length - 1].text : '';
             const pending = rows.filter(c => !outcomes[c.cid]);
-            const active = p.ended ? null
-                : pending.find(c => c.nameWorld && latest.includes(c.nameWorld)) || null;
-            const next = p.ended || active ? null : pending[0] || null;
+            // In progress: the planned character the latest status names; otherwise (e.g. a supplier gathering
+            // for it, whose line names the supplier) the first character not served yet, with the whole line.
+            const named = p.ended ? null : pending.find(c => c.nameWorld && latest.includes(c.nameWorld)) || null;
+            const active = p.ended || !latest ? named : named || pending[0] || null;
+            const activeStatus = !active ? '' : named ? latest.split(' / ').pop() : latest;
+            const next = p.ended ? null : pending.find(c => c !== active) || null;
             const body = document.getElementById('progress-rows');
             if (rows.length === 0) {
                 body.innerHTML = `<tr><td colspan="4" class="text-center text-muted py-3">${
@@ -313,7 +316,7 @@
                         status = `<span class="text-warning">skipped: ${esc(o.skipReason)}</span>`;
                     } else if (c === active) {
                         icon = '<i class="bi bi-play-circle text-info"></i>';
-                        status = `<span class="text-info">${esc(latest.split(' / ').pop())}</span>`;
+                        status = `<span class="text-info">${esc(activeStatus)}</span>`;
                         cls = 'restock-progress-row-active';
                     } else if (c === next) {
                         icon = '<i class="bi bi-circle text-info"></i>';
