@@ -135,6 +135,10 @@ def create_app(config_name=None):
     from app.routes import websocket
     websocket.register_handlers(socketio)
 
+    # Quartermaster restock relay (/restock namespace; refuses connections unless RESTOCK_ENABLED)
+    from app.routes.restock_ws import init_restock
+    init_restock(app, socketio)
+
     # Initialize background scheduler for nightly tasks
     _init_scheduler(app)
 
