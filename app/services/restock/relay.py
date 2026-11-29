@@ -20,6 +20,8 @@ from app.utils.logging import get_logger
 logger = get_logger('Restock')
 
 AUTH_TIMEOUT = 10.0
+HEARTBEAT_INTERVAL = 60.0
+JOB_TIMEOUT = 6 * 3600.0
 FORWARDED_LAUNCHER_KINDS = ('launch', 'close', 'status', 'accounts')
 
 
@@ -51,6 +53,14 @@ class Job:
     started_at: float = 0.0
 
 
+class JobRejected(Exception):
+    """A run or refresh could not start; `reason` is shown to the person or sent as request_denied."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _valid_characters(characters):
     return isinstance(characters, list) and all(
         isinstance(c, dict) and isinstance(c.get('cid'), int) and not isinstance(c.get('cid'), bool)
@@ -72,8 +82,11 @@ class RestockRelay:
         self._distributor = None  # sid
         self._launcher = None     # sid
         self.job = None
-        self.pending = {}         # message id -> (requester sid, target: account nickname or 'launcher')
+        self.pending = {}         # message id -> (distributor sid, target account or 'launcher')
         self.launcher_accounts = []
+        self.status = ('', False)  # the distributor's last run_status (text, busy)
+        self.last_report = None    # {kind, report, reason, ended_at} of the last finished job
+        self._last_heartbeat = 0.0
 
     # --- introspection ---
 
@@ -174,6 +187,85 @@ class RestockRelay:
             if not conn.authed and now - conn.connected_at > AUTH_TIMEOUT:
                 logger.info(f"Dropping unauthenticated connection from {conn.ip}")
                 self._disconnect(conn.sid)
+        job = self.job
+        if job is None:
+            return
+        if now - job.started_at > JOB_TIMEOUT:
+            logger.warning(f"{job.kind} {job.id} had no report after 6 hours; ending it")
+            self._end_job()
+            return
+        if now - self._last_heartbeat >= HEARTBEAT_INTERVAL:
+            self._launcher_command('heartbeat')
+
+    # --- jobs ---
+
+    def begin_run(self, cids, reason):
+        """Starts a run for the given character content ids. JobRejected when it cannot start."""
+        self._check_can_start()
+        settings = self.settings.get()
+        if settings is None:
+            raise JobRejected('No restock settings stored')
+        cids = set(cids)
+        stored = self.accounts.all()
+        external = self._external_accounts()
+        supplier_cids = set(settings.get('suppliers') or [])
+        accounts = {n for n, chars in stored.items() if any(c['cid'] in cids for c in chars)}
+        suppliers = {n for n, chars in stored.items()
+                     if n not in external and any(c['cid'] in supplier_cids for c in chars)}
+        job = self._start(Job(id=uuid.uuid4().hex, kind='run', selection=cids, accounts=accounts,
+                              suppliers=suppliers, reason=reason, started_at=self._clock()))
+        self._to_distributor({'type': 'start_run', 'selection': {'cids': sorted(cids)}, 'settings': settings,
+                              'reason': reason})
+        return job
+
+    def begin_refresh(self, accounts, reason):
+        """Starts a refresh of the given accounts (None: every launcher account). JobRejected when it cannot."""
+        if accounts is not None and not (isinstance(accounts, list) and all(isinstance(a, str) for a in accounts)):
+            raise JobRejected('Invalid account list')
+        self._check_can_start()
+        job = self._start(Job(id=uuid.uuid4().hex, kind='refresh',
+                              accounts=set(accounts if accounts is not None else self.launcher_accounts),
+                              reason=reason, started_at=self._clock()))
+        self._to_distributor({'type': 'start_refresh', 'accounts': accounts})
+        return job
+
+    def abort(self, reason):
+        """Asks the distributor to abort the active job; it ends on the distributor's report. False if none."""
+        if self.job is None:
+            return False
+        logger.info(f"Abort requested ({reason})")
+        self._to_distributor({'type': 'abort_run'})
+        return True
+
+    def _check_can_start(self):
+        if self.job is not None:
+            raise JobRejected('A run or refresh is already in progress')
+        if self._distributor is None:
+            raise JobRejected('The distributor is not connected')
+
+    def _start(self, job):
+        self.job = job
+        logger.info(f"Starting {job.kind} {job.id} ({job.reason}): accounts {sorted(job.accounts)}, "
+                    f"suppliers {sorted(job.suppliers)}")
+        self._launcher_command('restock_begin')
+        return job
+
+    def _end_job(self):
+        job = self.job
+        if job is None:
+            return
+        self.job = None
+        self.pending.clear()
+        self._launcher_command('restock_end')
+        logger.info(f"Ended {job.kind} {job.id}")
+
+    def _launcher_command(self, kind):
+        """Armada's own restock-mode command to the launcher (failures are only logged)."""
+        self._last_heartbeat = self._clock()
+        if self._launcher is None:
+            return
+        # Not tracked in pending: the launcher's answer comes back addressed to 'armada' and is only logged.
+        self._send(self._launcher, 'launcher', {'type': 'launcher', 'kind': kind})
 
     # --- messages ---
 
@@ -226,7 +318,37 @@ class RestockRelay:
 
     def _from_distributor_to_armada(self, conn, id, body):
         """Requests and reports for Armada itself (job lifecycle). True when handled."""
-        return False
+        kind = body['type']
+        if kind in ('request_run', 'request_refresh'):
+            try:
+                if kind == 'request_run':
+                    self.begin_run(self._ingame_selection(), 'ingame')
+                else:
+                    self.begin_refresh(body.get('accounts'), 'ingame')
+            except JobRejected as e:
+                self._send(conn.sid, 'distributor', {'type': 'request_denied', 'reason': e.reason})
+        elif kind == 'request_abort':
+            self.abort('ingame')
+        elif kind == 'run_status':
+            self.status = (str(body.get('text', '')), bool(body.get('busy')))
+        elif kind == 'run_report':
+            if self.job is None:
+                self._drop(conn, 'run_report without a job')
+                return True
+            self.last_report = {'kind': body.get('kind'), 'report': body.get('report'),
+                                'reason': self.job.reason, 'ended_at': self._clock()}
+            self._end_job()
+        else:
+            return False
+        return True
+
+    def _ingame_selection(self):
+        """Every included character on a non-external account (the in-game button's selection)."""
+        settings = self.settings.get() or {}
+        included = set(settings.get('included') or [])
+        external = self._external_accounts()
+        return {c['cid'] for n, chars in self.accounts.all().items() if n not in external
+                for c in chars if c['cid'] in included}
 
     def _route_order(self, conn, id, account, body):
         job = self.job
@@ -273,13 +395,14 @@ class RestockRelay:
     def _from_launcher(self, conn, id, to, body):
         kind = body['type']
         if kind == 'launcher_reply':
+            if to == 'armada':
+                if not body.get('ok'):
+                    logger.info(f"Launcher refused Armada's command {id}: {body.get('error')}")
+                return
             requester = self.pending.get(id)
             if requester is not None and requester[1] == 'launcher':
                 del self.pending[id]
-                if requester[0] is not None:
-                    self._send(requester[0], to, body, id=id, sender='launcher')
-                elif not body.get('ok'):
-                    logger.info(f"Launcher refused Armada's command {id}: {body.get('error')}")
+                self._send(requester[0], 'distributor', body, id=id, sender='launcher')
                 return
             self._drop(conn, f'launcher_reply with unknown id {id}')
         elif kind == 'accounts' and to == 'armada':
@@ -303,21 +426,26 @@ class RestockRelay:
                     else {'type': 'result', 'id': id, 'ok': False, 'error': error})
             self._send(requester, 'distributor', body, id=id, sender=sender)
 
-    def _begin_job_for_test(self, job):
-        self.job = job
 
     # --- hooks filled in by the job lifecycle ---
 
     def _on_launcher_connected(self):
-        pass
+        if self.job is not None:
+            self._launcher_command('restock_begin')
 
     def _on_distributor_lost(self):
-        pass
+        if self.job is not None:
+            logger.warning(f"Distributor disconnected during {self.job.kind} {self.job.id}; ending it")
+            self._end_job()
 
     # --- helpers ---
 
+    @staticmethod
+    def _external_accounts():
+        return {k.account for k in RestockKey.query.filter_by(role='worker', external=True).all()}
+
     def _snapshot(self):
-        external = {k.account for k in RestockKey.query.filter_by(role='worker', external=True).all()}
+        external = self._external_accounts()
         return [{'nickname': nickname, 'characters': characters, 'online': nickname in self._workers,
                  'external': nickname in external}
                 for nickname, characters in sorted(self.accounts.all().items())]
