@@ -47,21 +47,25 @@ class RunHistory:
             self._notify(f'Restock stopped: {reason_text or "the report was invalid"}', 'warning')
             return
         kind = kind if kind in ('run', 'refresh') else job.kind
-        run = RestockRun.record(kind, job.reason, job.started_utc, report)
-        if run.stopped_reason:
-            message, severity = f'Restock stopped: {run.stopped_reason}', 'warning'
+        totals = None  # (characters, tanks, kits) once the report is stored
+        try:
+            run = RestockRun.record(kind, job.reason, job.started_utc, report)
+            db.session.commit()
+            totals = (run.characters, run.tanks_given, run.kits_given)
+        except Exception:
+            db.session.rollback()
+            logger.exception(f'Could not store the report of {job.kind} {job.id}')
+        stopped = report.get('stoppedReason')
+        if stopped:
+            message, severity = f'Restock stopped: {stopped}', 'warning'
         elif kind == 'refresh':
             accounts = report.get('accounts')
             count = len(accounts) if isinstance(accounts, list) else 0
             message, severity = f'Refresh finished: {count} accounts', 'info'
+        elif totals is None:
+            message, severity = 'Restock finished (the report could not be stored)', 'warning'
         else:
-            message, severity = (f'Restock finished: {run.characters} characters, {run.tanks_given} tanks, '
-                                 f'{run.kits_given} kits'), 'info'
-        try:
-            db.session.commit()
-        except Exception:
-            db.session.rollback()
-            logger.exception(f'Could not store the report of {job.kind} {job.id}')
+            message, severity = 'Restock finished: {} characters, {} tanks, {} kits'.format(*totals), 'info'
         self._notify(message, severity)
 
 

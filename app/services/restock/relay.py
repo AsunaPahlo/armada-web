@@ -105,6 +105,7 @@ class RestockRelay:
         self.status = ('', False)  # the distributor's last run_status (text, busy)
         self.last_report = None    # {kind, report, reason, ended_at} of the last finished job
         self._last_heartbeat = 0.0
+        self._restock_end_held = False
         self.lock = threading.RLock()  # held around every call into the relay (Socket.IO handlers, tick, runner)
         self._status_hooks = []
         self._job_end_hooks = []
@@ -335,9 +336,16 @@ class RestockRelay:
         self.job = None
         self.pending.clear()
         logger.info(f"Ended {job.kind} {job.id}{': ' + reason_text if reason_text else ''}")
-        # Hooks first, so a client the runner launched is closed while restock mode is still on.
+        # A hook closing a client calls hold_restock_end() and ends restock mode itself once the launcher has
+        # answered the close (the launcher refuses a close outside restock mode).
+        self._restock_end_held = False
         self._call(self._job_end_hooks, job, kind or job.kind, report, reason_text)
-        self._launcher_command('restock_end')
+        if not self._restock_end_held:
+            self._launcher_command('restock_end')
+
+    def hold_restock_end(self):
+        """From a job-end hook: restock_end is not sent now; the hook sends it later (launcher_command)."""
+        self._restock_end_held = True
 
     def _launcher_command(self, kind):
         """Armada's own restock-mode command to the launcher (failures are only logged)."""

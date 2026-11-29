@@ -208,6 +208,39 @@ def test_run_history_refresh_report(stored, io, keys, db):
     assert notes == [('Refresh finished: 1 accounts', 'info')]
 
 
+def test_run_history_malformed_report_still_alerts(stored, io, keys, db):
+    from app.models.restock import RestockRun
+    from app.routes.restock_ws import RunHistory
+    notes, notify = _notes()
+    stored.on_job_end(RunHistory(notify))
+    connect(stored, 'd1', keys['dist'])
+    stored.begin_run({1}, 'manual:admin')
+    bad = {'outcomes': [{'tanksBefore': 'x', 'tanksAfter': 5}], 'stoppedReason': None}
+    msg(stored, 'd1', 'armada', {'type': 'run_report', 'kind': 'run', 'report': bad})
+    assert RestockRun.query.count() == 0
+    assert notes == [('Restock finished (the report could not be stored)', 'warning')]
+    assert stored.job is None
+
+
+def test_settings_import_keeps_distributor_fields_and_pushes(app, client, db, keys):
+    from app import socketio
+    from app.routes.restock_ws import get_relay
+    from test_restock_admin import _login, _token, _post
+    app.config['RESTOCK_ENABLED'] = True
+    relay = get_relay()
+    relay.settings.put({**SETTINGS, 'distributorCid': 77, 'distributorName': 'D@Alpha'}, 'admin')
+    dist = socketio.test_client(app, namespace='/restock')
+    dist.emit('auth', {'key': keys['dist']}, namespace='/restock')
+    dist.get_received('/restock')
+    _login(client, app)
+    posted = {**SETTINGS, 'targetTanks': 2000}
+    assert _post(client, '/restock/settings/import', posted, _token(client)).get_json() == {'success': True}
+    expected = {**posted, 'distributorCid': 77, 'distributorName': 'D@Alpha'}
+    assert relay.settings.get() == expected
+    pushed = [r['args'][0]['body'] for r in dist.get_received('/restock') if r['name'] == 'msg']
+    assert pushed == [{'type': 'settings', 'settings': expected}]
+
+
 def test_send_restock_notice_records_history(app, db, monkeypatch):
     from app.models.alert import AlertHistory, AlertSettings
     from app.services.alert_service import AlertService

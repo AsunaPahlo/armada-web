@@ -11,7 +11,6 @@ from app.decorators import admin_required
 from app.models.restock import ROLES, RestockKey
 from app.routes.restock_ws import get_relay
 from app.services.restock.settings import settings_error
-from app.services.restock.stores import SettingsStore
 from app.utils.csrf import csrf_required
 
 restock_bp = Blueprint('restock', __name__)
@@ -69,10 +68,20 @@ def revoke_key(key_id):
 @admin_required
 @csrf_required
 def import_settings():
-    """Stores the restock settings exported from the AutoRestock plugin."""
+    """
+    Stores the restock settings exported from the AutoRestock plugin and pushes them to the distributor. The
+    distributor character (distributorCid / distributorName) is kept when the posted document lacks it.
+    """
     settings = request.get_json(silent=True)
     error = settings_error(settings)
     if error:
         return jsonify({'success': False, 'message': error}), 400
-    SettingsStore().put(settings, current_user.username)
+    relay = get_relay()
+    with relay.lock:
+        stored = relay.settings.get() or {}
+        for field in ('distributorCid', 'distributorName'):
+            if field not in settings and field in stored:
+                settings[field] = stored[field]
+        relay.settings.put(settings, current_user.username)
+        relay.push_settings()
     return jsonify({'success': True})
