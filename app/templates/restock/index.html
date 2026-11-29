@@ -3,11 +3,8 @@
 {% block title %}Restock{% endblock %}
 
 {% block extra_css %}
+{% include "restock/_styles.html" %}
 <style>
-    .restock-level-good { color: var(--ffxiv-success); }
-    .restock-level-low { color: var(--ffxiv-warning); }
-    .restock-level-critical { color: var(--ffxiv-danger); font-weight: 600; }
-    .restock-target { color: var(--ffxiv-text-muted); font-size: 0.85em; }
     .restock-group-row td { background: var(--ffxiv-bg-card-hover) !important; cursor: pointer; }
     .restock-group-row .bi-chevron-down { transition: transform 0.15s; display: inline-block; }
     .restock-group-row.collapsed .bi-chevron-down { transform: rotate(-90deg); }

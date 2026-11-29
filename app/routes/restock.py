@@ -1,15 +1,18 @@
 """
-Quartermaster restock admin routes: the Restock page and its JSON API, client keys and the settings import.
+Quartermaster restock admin routes: the Restock, Settings and Schedule pages and their JSON API, client keys and
+the settings import.
 
 Every route returns 404 unless RESTOCK_ENABLED (env ARMADA_RESTOCK_ENABLED) is set, and requires an admin.
 """
+from datetime import datetime
+
 from flask import Blueprint, abort, current_app, jsonify, render_template, request
 from flask_login import current_user, login_required
 
 from app import db
 from app.decorators import admin_required
-from app.models.restock import ROLES, RestockKey, RestockRun
-from app.routes.restock_ws import get_relay, get_runner
+from app.models.restock import ROLES, RestockKey, RestockRun, RestockScheduleEntry
+from app.routes.restock_ws import get_relay, get_restock_scheduler, get_runner
 from app.services.restock.relay import JobRejected
 from app.services.restock.selection import character_rows, select_included, supply_check
 from app.services.restock.settings import settings_error
@@ -28,6 +31,7 @@ def _feature_enabled():
 DEFAULT_SETTINGS = {'targetTanks': 0, 'targetKits': 0, 'included': [], 'suppliers': [], 'overrides': {},
                     'meetingAetheryteId': 8, 'stepTimeoutMinutes': 5, 'gatherTimeoutMinutes': 20}
 RECENT_RUNS = 20
+SETTINGS_KEYS = (*DEFAULT_SETTINGS, 'distributorCid', 'distributorName')
 
 
 def _cid(value):
@@ -170,6 +174,154 @@ def api_abort():
     if not stopped:
         return jsonify({'success': False, 'message': 'Nothing to abort'}), 409
     return jsonify({'success': True, 'message': 'Abort requested'})
+
+
+# --- Settings page ---
+
+def _page_settings(settings):
+    """The settings document with every content id as a string (JavaScript numbers cannot hold them)."""
+    cid = settings.get('distributorCid')
+    return {**settings, 'included': [str(c) for c in settings['included']],
+            'suppliers': [str(c) for c in settings['suppliers']],
+            'distributorCid': None if cid is None else str(cid),
+            'distributorName': settings.get('distributorName')}
+
+
+def _stored_settings(page):
+    """(settings document with int cids, None) from the page's document, or (None, error)."""
+    if not isinstance(page, dict):
+        return None, 'Settings must be a JSON object'
+    settings = {k: v for k, v in page.items() if k in SETTINGS_KEYS}  # nothing else reaches the plugin
+    for field in ('included', 'suppliers'):
+        cids = _cid_list(settings.get(field))
+        if cids is None:
+            return None, f'{field} must be a list of character content ids (as strings)'
+        settings[field] = cids
+    if settings.get('distributorCid') is not None:
+        cid = _cid(settings['distributorCid'])
+        if cid is None:
+            return None, 'distributorCid must be a character content id (as a string)'
+        settings['distributorCid'] = cid
+    error = settings_error(settings)
+    return (None, error) if error else (settings, None)
+
+
+@restock_bp.route('/settings')
+@login_required
+@admin_required
+def settings_page():
+    """The Settings page (filled by restock_settings.js)."""
+    return render_template('restock/settings.html')
+
+
+@restock_bp.route('/api/settings')
+@login_required
+@admin_required
+def api_settings():
+    """{settings, stored, rows}: the stored settings (or the defaults) and the character rows. Cids are strings."""
+    relay = get_relay()
+    with relay.lock:
+        rows, stored = _rows(relay)
+        settings = relay.settings.get() or DEFAULT_SETTINGS
+    return jsonify({'settings': _page_settings(settings), 'stored': stored, 'rows': [_page_row(r) for r in rows]})
+
+
+@restock_bp.route('/api/settings', methods=['POST'])
+@login_required
+@admin_required
+@csrf_required
+def save_settings():
+    """
+    Stores the full settings document from the Settings page and pushes it to the distributor. The distributor
+    character is kept when the document lacks it (it is chosen from the distributor's client).
+    """
+    settings, error = _stored_settings(request.get_json(silent=True))
+    if error:
+        return jsonify({'success': False, 'message': error}), 400
+    relay = get_relay()
+    with relay.lock:
+        stored = relay.settings.get() or {}
+        for field in ('distributorCid', 'distributorName'):
+            if settings.get(field) is None and field in stored:
+                settings[field] = stored[field]
+        relay.settings.put(settings, current_user.username)
+        relay.push_settings()
+    return jsonify({'success': True})
+
+
+# --- Schedule page ---
+
+def _sync_schedule():
+    scheduler = get_restock_scheduler()
+    if scheduler is not None:
+        scheduler.sync()
+
+
+def _host_timezone():
+    """The Armada host's local time zone name: schedule times are in it."""
+    return datetime.now().astimezone().tzname()
+
+
+@restock_bp.route('/schedule')
+@login_required
+@admin_required
+def schedule_page():
+    """The Schedule page (filled by restock_settings.js)."""
+    return render_template('restock/schedule.html')
+
+
+@restock_bp.route('/api/schedule')
+@login_required
+@admin_required
+def api_schedule():
+    """{entries: [entry + next_fire (ISO time or null)], timezone}."""
+    scheduler = get_restock_scheduler()
+    next_fire = scheduler.next_fire_times() if scheduler is not None else {}
+    entries = RestockScheduleEntry.query.order_by(RestockScheduleEntry.time, RestockScheduleEntry.id).all()
+    return jsonify({
+        'entries': [{**e.to_dict(), 'next_fire': next_fire[e.id].isoformat() if next_fire.get(e.id) else None}
+                    for e in entries],
+        'timezone': _host_timezone(),
+    })
+
+
+@restock_bp.route('/api/schedule', methods=['POST'])
+@login_required
+@admin_required
+@csrf_required
+def save_schedule():
+    """Creates an entry, or updates the one named by `id`; the scheduler's jobs are rebuilt."""
+    data = request.get_json(silent=True)
+    entry, error = RestockScheduleEntry.from_dict(data)
+    if error:
+        return jsonify({'success': False, 'message': error}), 400
+    entry_id = data.get('id')
+    if entry_id is not None:
+        existing = db.session.get(RestockScheduleEntry, entry_id) if isinstance(entry_id, int) and not isinstance(entry_id, bool) else None
+        if existing is None:
+            return jsonify({'success': False, 'message': 'Schedule entry not found'}), 404
+        for field in ('name', 'enabled', 'days_csv', 'time', 'mode', 'forecast_days'):
+            setattr(existing, field, getattr(entry, field))
+        entry = existing
+    else:
+        db.session.add(entry)
+    db.session.commit()
+    _sync_schedule()
+    return jsonify({'success': True, 'entry': entry.to_dict()})
+
+
+@restock_bp.route('/api/schedule/<int:entry_id>/delete', methods=['POST'])
+@login_required
+@admin_required
+@csrf_required
+def delete_schedule(entry_id):
+    entry = db.session.get(RestockScheduleEntry, entry_id)
+    if entry is None:
+        return jsonify({'success': False, 'message': 'Schedule entry not found'}), 404
+    db.session.delete(entry)
+    db.session.commit()
+    _sync_schedule()
+    return jsonify({'success': True})
 
 
 @restock_bp.route('/keys')

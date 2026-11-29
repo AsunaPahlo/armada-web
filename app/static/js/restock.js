@@ -47,7 +47,8 @@
 
     function showMessage(el, text, kind) {
         if (!el) return;
-        el.className = `alert alert-${kind} mt-3 mb-0 py-2`;
+        el.classList.remove('d-none', 'alert-success', 'alert-danger', 'alert-warning', 'alert-info');
+        el.classList.add('alert', `alert-${kind}`);
         el.textContent = text;
         clearTimeout(el._hideTimer);
         el._hideTimer = setTimeout(() => el.classList.add('d-none'), 8000);

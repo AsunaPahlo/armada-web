@@ -198,3 +198,149 @@ def test_nav_entry_only_for_admin_when_enabled(client, app, db):
     _login(client, role='readonly')
     page = client.get('/', follow_redirects=True).get_data(as_text=True)
     assert '/restock/' not in page
+
+
+# --- Settings and Schedule pages (Task 6) ---
+
+PAGE_SETTINGS = {'targetTanks': 2500, 'targetKits': 1200, 'included': ['1', str(BIG)], 'suppliers': ['5'],
+                 'overrides': {str(BIG): {'tanks': None, 'kits': 700}}, 'meetingAetheryteId': 2,
+                 'stepTimeoutMinutes': 6, 'gatherTimeoutMinutes': 25}
+
+
+def test_settings_api_round_trip_and_push(admin, stocked, monkeypatch):
+    """Review Focus 4: a web edit is stored (64-bit cids intact) and pushed to the connected distributor."""
+    from app.models.restock import RestockKey
+    from app.services.restock.stores import SettingsStore
+    from app import db
+    relay = stocked
+    stocked.settings.put({**SETTINGS, 'distributorCid': BIG, 'distributorName': 'Big@Cerberus'}, 'admin')
+    key, plain = RestockKey.create('Distributor', 'distributor', 'ThePahlos', False, 'admin')
+    db.session.add(key)
+    db.session.commit()
+    sent = []
+    monkeypatch.setattr(relay, '_emit', lambda sid, event, payload: sent.append((sid, event, payload)))
+    monkeypatch.setattr(relay, '_disconnect', lambda sid: None)
+    relay.on_connect('d1', '10.0.0.1')
+    relay.on_auth('d1', {'key': plain})
+    sent.clear()
+
+    response = _post(admin, '/restock/api/settings', {**PAGE_SETTINGS, 'junk': 1}, _token(admin, '/restock/settings'))
+    assert response.get_json() == {'success': True}
+    expected = {**PAGE_SETTINGS, 'included': [1, BIG], 'suppliers': [5], 'distributorCid': BIG,
+                'distributorName': 'Big@Cerberus'}
+    assert SettingsStore().get() == expected
+    pushed = [p['body'] for s, e, p in sent if s == 'd1' and e == 'msg' and p['body'].get('type') == 'settings']
+    assert pushed == [{'type': 'settings', 'settings': expected}]
+
+    data = admin.get('/restock/api/settings').get_json()
+    assert data['stored'] is True
+    assert data['settings'] == {**PAGE_SETTINGS, 'distributorCid': str(BIG), 'distributorName': 'Big@Cerberus'}
+    assert {r['cid'] for r in data['rows']} == {'1', str(BIG), '5', '7'}
+
+
+@pytest.mark.parametrize('bad', [
+    {**PAGE_SETTINGS, 'included': [1]},          # numbers lose precision: cids must be strings
+    {**PAGE_SETTINGS, 'included': ['x']},
+    {**PAGE_SETTINGS, 'suppliers': 'all'},
+    {**PAGE_SETTINGS, 'targetTanks': -1},
+    {**PAGE_SETTINGS, 'overrides': {'1': {'tanks': 'many'}}},
+    {k: v for k, v in PAGE_SETTINGS.items() if k != 'stepTimeoutMinutes'},
+    {**PAGE_SETTINGS, 'meetingAetheryteId': 0},
+    [1],
+])
+def test_settings_api_rejects_invalid(admin, stocked, monkeypatch, bad):
+    from app.services.restock.stores import SettingsStore
+    pushes = []
+    monkeypatch.setattr(stocked, 'push_settings', lambda: pushes.append(1))
+    response = _post(admin, '/restock/api/settings', bad, _token(admin))
+    assert response.status_code == 400 and response.get_json()['success'] is False
+    assert SettingsStore().get() == SETTINGS and pushes == []
+
+
+def test_settings_api_requires_csrf(admin, stocked):
+    assert _post(admin, '/restock/api/settings', PAGE_SETTINGS).status_code == 403
+
+
+class FakeScheduler:
+    def __init__(self):
+        self.syncs = 0
+
+    def sync(self):
+        self.syncs += 1
+
+    def next_fire_times(self):
+        from datetime import datetime, timezone
+        from app.models.restock import RestockScheduleEntry
+        return {e.id: datetime(2026, 12, 1, 3, 30, tzinfo=timezone.utc) if e.enabled else None
+                for e in RestockScheduleEntry.query.all()}
+
+
+def test_schedule_api_crud_syncs_scheduler(admin, enabled):
+    from app import db
+    from app.models.restock import RestockScheduleEntry
+    fake = FakeScheduler()
+    enabled.extensions['restock_scheduler'] = fake
+    token = _token(admin, '/restock/schedule')
+
+    created = _post(admin, '/restock/api/schedule', {'name': 'Nightly', 'days': [0, 2], 'time': '03:30',
+                                                     'mode': 'included'}, token).get_json()
+    assert created['success'] is True and fake.syncs == 1
+    entry_id = created['entry']['id']
+
+    updated = _post(admin, '/restock/api/schedule', {'id': entry_id, 'name': 'Forecast', 'days': [4],
+                                                     'time': '22:00', 'mode': 'forecast', 'forecast_days': 2,
+                                                     'enabled': False}, token).get_json()
+    assert updated['success'] is True and fake.syncs == 2
+    entry = RestockScheduleEntry.query.one()
+    assert (entry.name, entry.days, entry.time, entry.mode, entry.forecast_days, entry.enabled) == \
+        ('Forecast', [4], '22:00', 'forecast', 2, False)
+
+    listing = admin.get('/restock/api/schedule').get_json()
+    assert listing['entries'] == [{**entry.to_dict(), 'next_fire': None}]
+    entry.enabled = True
+    db.session.commit()
+    assert admin.get('/restock/api/schedule').get_json()['entries'][0]['next_fire'] == '2026-12-01T03:30:00+00:00'
+
+    bad = _post(admin, '/restock/api/schedule', {'name': 'X', 'days': [], 'time': '03:30', 'mode': 'included'}, token)
+    assert bad.status_code == 400 and fake.syncs == 2
+    assert _post(admin, '/restock/api/schedule', {'id': 999, 'name': 'X', 'days': [1], 'time': '03:30',
+                                                  'mode': 'included'}, token).status_code == 404
+
+    assert _post(admin, f'/restock/api/schedule/{entry_id}/delete', {}, token).get_json() == {'success': True}
+    assert RestockScheduleEntry.query.count() == 0 and fake.syncs == 3
+    assert _post(admin, f'/restock/api/schedule/{entry_id}/delete', {}, token).status_code == 404
+    assert _post(admin, '/restock/api/schedule', {'name': 'N', 'days': [1], 'time': '03:30', 'mode': 'included'}
+                 ).status_code == 403
+
+
+def test_schedule_api_works_without_scheduler(admin, enabled):
+    enabled.extensions.pop('restock_scheduler', None)
+    token = _token(admin, '/restock/schedule')
+    response = _post(admin, '/restock/api/schedule', {'name': 'N', 'days': [1], 'time': '03:30', 'mode': 'included'},
+                     token)
+    assert response.get_json()['success'] is True
+    assert admin.get('/restock/api/schedule').get_json()['entries'][0]['next_fire'] is None
+
+
+SETTINGS_ROUTES = [('get', '/restock/settings'), ('get', '/restock/api/settings'), ('post', '/restock/api/settings'),
+                   ('get', '/restock/schedule'), ('get', '/restock/api/schedule'), ('post', '/restock/api/schedule'),
+                   ('post', '/restock/api/schedule/1/delete')]
+
+
+@pytest.mark.parametrize('method,url', SETTINGS_ROUTES)
+def test_settings_and_schedule_pages_admin_only(client, app, db, method, url):
+    _login(client)
+    assert getattr(client, method)(url).status_code == 404  # feature off
+    app.config['RESTOCK_ENABLED'] = True
+    client.get('/auth/logout')
+    assert getattr(client, method)(url).status_code in (302, 401)
+    _login(client, role='readonly')
+    response = getattr(client, method)(url, json={}) if method == 'post' else client.get(url)
+    assert response.status_code in (302, 403)
+
+
+def test_settings_and_schedule_pages_render(admin, stocked):
+    settings = admin.get('/restock/settings').get_data(as_text=True)
+    assert 'js/restock_settings.js' in settings and 'Limsa Lominsa' in settings
+    schedule = admin.get('/restock/schedule').get_data(as_text=True)
+    assert 'js/restock_settings.js' in schedule and 'schedule-form' in schedule

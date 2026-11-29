@@ -1,0 +1,149 @@
+{% extends "base.html" %}
+
+{% block title %}Restock Settings{% endblock %}
+
+{% block extra_css %}
+{% include "restock/_styles.html" %}
+<style>
+    .restock-override { width: 6.5rem; }
+    #settings-table td, #settings-table th { vertical-align: middle; }
+    .restock-save-bar { position: sticky; bottom: 0; z-index: 5; }
+</style>
+{% endblock %}
+
+{% block content %}
+<meta name="csrf-token" content="{{ csrf_token() }}">
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+    <h2 class="mb-0"><i class="bi bi-sliders"></i> Restock Settings</h2>
+    {% include "restock/_subnav.html" %}
+</div>
+
+<div class="alert alert-warning d-none" id="settings-not-stored">
+    <i class="bi bi-exclamation-triangle"></i> No settings are stored yet: these are the defaults. Saving stores them
+    and sends them to the distributor.
+</div>
+
+<div class="row" id="settings-page">
+    <div class="col-lg-4 mb-3">
+        <div class="card mb-3">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-bullseye"></i> Global targets</h5></div>
+            <div class="card-body">
+                <div class="mb-3">
+                    <label for="target-tanks" class="form-label">Ceruleum tanks per character</label>
+                    <input type="number" min="0" step="1" class="form-control" id="target-tanks">
+                </div>
+                <div>
+                    <label for="target-kits" class="form-label">Repair kits per character</label>
+                    <input type="number" min="0" step="1" class="form-control" id="target-kits">
+                </div>
+                <small class="text-muted d-block mt-2">A character's own override (below) wins over these.</small>
+            </div>
+        </div>
+        <div class="card mb-3">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-geo-alt"></i> Run</h5></div>
+            <div class="card-body">
+                <div class="mb-3">
+                    <label for="aetheryte" class="form-label">Meeting aetheryte</label>
+                    <select class="form-select" id="aetheryte">
+                        <option value="8">Limsa Lominsa (8)</option>
+                        <option value="2">New Gridania (2)</option>
+                        <option value="9">Ul'dah (9)</option>
+                        <option value="custom">Custom id…</option>
+                    </select>
+                    <input type="number" min="1" step="1" class="form-control mt-2 d-none" id="aetheryte-custom"
+                           placeholder="Aetheryte id">
+                </div>
+                <div class="mb-3">
+                    <label for="step-timeout" class="form-label">Step timeout (minutes)</label>
+                    <input type="number" min="1" step="1" class="form-control" id="step-timeout">
+                    <small class="text-muted">Also how long Armada waits for a distributor it launched.</small>
+                </div>
+                <div>
+                    <label for="gather-timeout" class="form-label">Gather timeout (minutes)</label>
+                    <input type="number" min="1" step="1" class="form-control" id="gather-timeout">
+                </div>
+            </div>
+        </div>
+        <div class="card">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-truck"></i> Distributor character</h5></div>
+            <div class="card-body">
+                <div class="fs-5" id="distributor-name">—</div>
+                <small class="text-muted">Read-only here: set it from the distributor's client.</small>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-8 mb-3">
+        <div class="card">
+            <div class="card-header">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                    <h5 class="mb-0"><i class="bi bi-person-lines-fill"></i> Characters</h5>
+                    <div class="btn-group btn-group-sm">
+                        <button class="btn btn-outline-success" id="include-shown">Include shown</button>
+                        <button class="btn btn-outline-secondary" id="exclude-shown">Exclude shown</button>
+                    </div>
+                </div>
+                <div class="row g-2 align-items-center mt-1">
+                    <div class="col-sm-6 col-md-3">
+                        <select class="form-select form-select-sm" id="filter-account"><option value="">All accounts</option></select>
+                    </div>
+                    <div class="col-sm-6 col-md-3">
+                        <select class="form-select form-select-sm" id="filter-region"><option value="">All regions</option></select>
+                    </div>
+                    <div class="col-sm-12 col-md-6">
+                        <input type="search" class="form-control form-control-sm" id="filter-search"
+                               placeholder="Search character or world">
+                    </div>
+                    <div class="col-12">
+                        <div class="form-check form-check-inline mb-0">
+                            <input class="form-check-input" type="checkbox" id="filter-tanks">
+                            <label class="form-check-label small" for="filter-tanks">Tanks below target</label>
+                        </div>
+                        <div class="form-check form-check-inline mb-0">
+                            <input class="form-check-input" type="checkbox" id="filter-kits">
+                            <label class="form-check-label small" for="filter-kits">Kits below target</label>
+                        </div>
+                        <small class="text-muted" id="filter-summary"></small>
+                    </div>
+                </div>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-dark table-hover table-sm mb-0" id="settings-table">
+                        <thead>
+                        <tr>
+                            <th>Character</th>
+                            <th>Account</th>
+                            <th class="text-end">Tanks</th>
+                            <th class="text-end">Kits</th>
+                            <th class="text-center">Included</th>
+                            <th class="text-center">Supplier</th>
+                            <th>Tank target</th>
+                            <th>Kit target</th>
+                        </tr>
+                        </thead>
+                        <tbody id="settings-rows">
+                        <tr><td colspan="8" class="text-center text-muted py-4">Loading…</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <small class="text-muted d-block px-3 py-2">Leave a target blank to use the global one. Friend
+                    (external) accounts are never suppliers and are only restocked when ticked on the Restock page.</small>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card restock-save-bar">
+    <div class="card-body py-2 d-flex align-items-center gap-3">
+        <button class="btn btn-primary" id="save-settings"><i class="bi bi-save"></i> Save and send to distributor</button>
+        <span class="small text-muted" id="dirty-note"></span>
+        <div class="alert d-none mb-0 py-1 ms-auto" id="settings-message"></div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/restock.js') }}"></script>
+<script src="{{ url_for('static', filename='js/restock_settings.js') }}"></script>
+{% endblock %}

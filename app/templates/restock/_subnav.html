@@ -1,9 +1,10 @@
+{% set restock_pages = [('restock.index', 'bi-box-seam', 'Restock'), ('restock.settings_page', 'bi-sliders', 'Settings'),
+                        ('restock.schedule_page', 'bi-calendar-week', 'Schedule'), ('restock.keys', 'bi-shield-lock', 'Keys')] %}
 <div class="btn-group" role="group" aria-label="Restock pages">
-    <a href="{{ url_for('restock.index') }}"
-       class="btn btn-sm {% if request.endpoint == 'restock.index' %}btn-primary{% else %}btn-outline-secondary{% endif %}">
-        <i class="bi bi-box-seam"></i> Restock
+    {% for endpoint, icon, label in restock_pages %}
+    <a href="{{ url_for(endpoint) }}"
+       class="btn btn-sm {% if request.endpoint == endpoint %}btn-primary{% else %}btn-outline-secondary{% endif %}">
+        <i class="bi {{ icon }}"></i> {{ label }}
     </a>
-    <a href="{{ url_for('restock.keys') }}" class="btn btn-sm btn-outline-secondary">
-        <i class="bi bi-shield-lock"></i> Keys
-    </a>
+    {% endfor %}
 </div>

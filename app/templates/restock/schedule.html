@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+
+{% block title %}Restock Schedule{% endblock %}
+
+{% block content %}
+<meta name="csrf-token" content="{{ csrf_token() }}">
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+    <h2 class="mb-0"><i class="bi bi-calendar-week"></i> Restock Schedule</h2>
+    {% include "restock/_subnav.html" %}
+</div>
+
+<div class="row" id="schedule-page">
+    <div class="col-lg-8 mb-3">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <h5 class="mb-0"><i class="bi bi-list-ul"></i> Scheduled runs</h5>
+                <small class="text-muted">Times are Armada host local time (<span id="host-timezone">—</span>)</small>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-dark table-hover mb-0">
+                        <thead>
+                        <tr><th>On</th><th>Name</th><th>Days</th><th>Time</th><th>Mode</th><th>Next run</th><th></th></tr>
+                        </thead>
+                        <tbody id="schedule-rows">
+                        <tr><td colspan="7" class="text-center text-muted py-4">Loading…</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        <div class="alert d-none mt-3 py-2" id="schedule-message"></div>
+    </div>
+
+    <div class="col-lg-4 mb-3">
+        <div class="card mb-3">
+            <div class="card-header"><h5 class="mb-0" id="schedule-form-title"><i class="bi bi-plus-circle"></i> Add a scheduled run</h5></div>
+            <div class="card-body">
+                <form id="schedule-form">
+                    <input type="hidden" id="entry-id">
+                    <div class="mb-3">
+                        <label for="entry-name" class="form-label">Name</label>
+                        <input type="text" class="form-control" id="entry-name" maxlength="100" required
+                               placeholder="e.g., Nightly top-up">
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label d-block">Days</label>
+                        <div class="btn-group flex-wrap" role="group" id="entry-days">
+                            {% for day in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] %}
+                            <input type="checkbox" class="btn-check" id="day-{{ loop.index0 }}" value="{{ loop.index0 }}" autocomplete="off">
+                            <label class="btn btn-sm btn-outline-info" for="day-{{ loop.index0 }}">{{ day }}</label>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    <div class="mb-3">
+                        <label for="entry-time" class="form-label">Time</label>
+                        <input type="time" class="form-control" id="entry-time" required>
+                    </div>
+                    <div class="mb-3">
+                        <label for="entry-mode" class="form-label">Which characters</label>
+                        <select class="form-select" id="entry-mode">
+                            <option value="included">Every included character</option>
+                            <option value="forecast">Included characters whose FC needs restocking soon</option>
+                        </select>
+                    </div>
+                    <div class="mb-3 d-none" id="forecast-group">
+                        <label for="entry-forecast" class="form-label">FC restock due within (days)</label>
+                        <input type="number" class="form-control" id="entry-forecast" min="1" step="1" value="3">
+                        <small class="text-muted">Characters without a forecast are restocked when below target.</small>
+                    </div>
+                    <div class="form-check form-switch mb-3">
+                        <input class="form-check-input" type="checkbox" id="entry-enabled" checked>
+                        <label class="form-check-label" for="entry-enabled">Enabled</label>
+                    </div>
+                    <div class="alert alert-danger d-none py-2" id="schedule-form-error"></div>
+                    <div class="d-flex gap-2">
+                        <button type="submit" class="btn btn-primary flex-grow-1"><i class="bi bi-save"></i> Save</button>
+                        <button type="button" class="btn btn-outline-secondary d-none" id="entry-cancel">Cancel</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+        <div class="card">
+            <div class="card-body small text-muted">
+                <p class="mb-2"><i class="bi bi-info-circle"></i> Scheduled runs start the distributor's client
+                    through the launcher when it is not running, and close it again afterwards.</p>
+                <p class="mb-2">A time that comes while a run is going is skipped, and times missed while Armada was
+                    down are not run late.</p>
+                <p class="mb-0">Friend (external) accounts are never part of a scheduled run.</p>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/restock.js') }}"></script>
+<script src="{{ url_for('static', filename='js/restock_settings.js') }}"></script>
+{% endblock %}
