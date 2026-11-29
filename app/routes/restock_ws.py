@@ -21,6 +21,7 @@ NAMESPACE = '/restock'
 TICK_SECONDS = 15
 EXTENSION = 'restock_relay'
 RUNNER_EXTENSION = 'restock_runner'
+SCHEDULER_EXTENSION = 'restock_scheduler'
 ADMIN_ROOM = 'restock_admins'
 
 logger = get_logger('Restock')
@@ -34,6 +35,11 @@ def get_relay():
 def get_runner():
     """The app's RestockRunner."""
     return current_app.extensions[RUNNER_EXTENSION]
+
+
+def get_restock_scheduler():
+    """The app's RestockScheduler (only present when RESTOCK_ENABLED and Armada's scheduler exists)."""
+    return current_app.extensions.get(SCHEDULER_EXTENSION)
 
 
 class RunHistory:
@@ -197,3 +203,24 @@ def init_restock(app, socketio):
 
     socketio.on_namespace(RestockNamespace(NAMESPACE, app, relay, relay.lock))
     return relay
+
+
+def init_restock_scheduler(app, scheduler):
+    """Creates the RestockScheduler on Armada's APScheduler, stores it on the app and syncs the stored entries."""
+    from app.services import get_fleet_manager
+    from app.services.restock.schedule import RestockScheduler
+    from app.services.restock.selection import character_rows, fc_days_by_cid
+
+    relay = app.extensions[EXTENSION]
+
+    def rows():
+        with relay.lock:
+            return character_rows(relay.accounts.all(), relay.settings.get() or {}, relay._external_accounts(),
+                                  {c['account'] for c in relay.connected()})
+
+    restock_scheduler = RestockScheduler(scheduler, app.extensions[RUNNER_EXTENSION], rows,
+                                         lambda: fc_days_by_cid(get_fleet_manager(app)), app=app)
+    app.extensions[SCHEDULER_EXTENSION] = restock_scheduler
+    with app.app_context():
+        restock_scheduler.sync()
+    return restock_scheduler
