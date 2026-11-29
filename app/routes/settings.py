@@ -179,11 +179,12 @@ def partial_gil_config():
 def partial_alerts():
     """Alert settings partial."""
     from app.models.alert import AlertSettings, AlertHistory
+    from app.routes.alerts import visible_alerts
 
     settings = AlertSettings.get_settings()
 
-    # Get recent alert history
-    recent_alerts = AlertHistory.query.order_by(
+    # Get recent alert history (restock notices only for admins)
+    recent_alerts = visible_alerts().order_by(
         AlertHistory.created_at.desc()
     ).limit(50).all()
 

@@ -190,6 +190,8 @@ def register_handlers(socketio: SocketIO):
             return False  # Reject unauthenticated connections
 
         join_room('dashboard')
+        if current_app.config.get('RESTOCK_ENABLED') and current_user.is_admin:
+            join_room('restock_admins')  # restock notices (bell updates) and live restock status: admins only
         emit('connected', {'status': 'connected'})
 
     @socketio.on('disconnect')

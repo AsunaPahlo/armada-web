@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+
+{% block title %}Restock{% endblock %}
+
+{% block extra_css %}
+{% include "restock/_styles.html" %}
+<style>
+    .restock-group-row td { background: var(--ffxiv-bg-card-hover) !important; cursor: pointer; }
+    .restock-group-row .bi-chevron-down { transition: transform 0.15s; display: inline-block; }
+    .restock-group-row.collapsed .bi-chevron-down { transform: rotate(-90deg); }
+    .restock-run-row { cursor: pointer; }
+    .restock-status-text { min-height: 1.5em; }
+    #restock-table td, #restock-table th { vertical-align: middle; }
+</style>
+{% endblock %}
+
+{% block content %}
+<meta name="csrf-token" content="{{ csrf_token() }}">
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+    <h2 class="mb-0"><i class="bi bi-box-seam"></i> Restock</h2>
+    {% include "restock/_subnav.html" %}
+</div>
+
+<!-- Status bar -->
+<div class="card mb-3">
+    <div class="card-body">
+        <div class="d-flex flex-wrap align-items-center gap-3">
+            <div class="d-flex flex-wrap gap-2" id="restock-presence">
+                <span class="badge bg-secondary" id="presence-distributor"><i class="bi bi-truck"></i> Distributor</span>
+                <span class="badge bg-secondary" id="presence-launcher"><i class="bi bi-rocket-takeoff"></i> Launcher</span>
+                <span class="badge bg-secondary" id="presence-workers"><i class="bi bi-people"></i> Workers: 0</span>
+            </div>
+            <div class="flex-grow-1 restock-status-text">
+                <span class="spinner-border spinner-border-sm text-info d-none" id="status-spinner" role="status"></span>
+                <span id="status-text" class="text-muted">Idle</span>
+                <span id="status-job" class="badge bg-info text-dark ms-1 d-none"></span>
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+                <button class="btn btn-primary" id="btn-run" disabled>
+                    <i class="bi bi-play-fill"></i> Restock now <span class="badge bg-light text-dark" id="run-count">0</span>
+                </button>
+                <button class="btn btn-outline-info" id="btn-refresh" title="Ask every account to report its stock">
+                    <i class="bi bi-arrow-repeat"></i> Refresh
+                </button>
+                <button class="btn btn-outline-danger" id="btn-abort" disabled>
+                    <i class="bi bi-stop-fill"></i> Abort
+                </button>
+            </div>
+        </div>
+        <div class="alert d-none mt-3 mb-0 py-2" id="restock-message"></div>
+        <div class="alert alert-warning d-none mt-3 mb-0 py-2" id="no-settings">
+            <i class="bi bi-exclamation-triangle"></i> No restock settings are stored yet. Import them from the
+            distributor's plugin or fill them in on the Settings page.
+        </div>
+    </div>
+</div>
+
+<!-- Supply check -->
+<div class="card mb-3">
+    <div class="card-body py-2 d-flex flex-wrap align-items-center gap-2">
+        <i class="bi bi-calculator text-info"></i>
+        <span id="supply-line">Needed: 0 tanks / 0 kits — suppliers hold 0 / 0</span>
+        <span id="supply-warning" class="badge bg-danger d-none">not enough supplier stock</span>
+        <small class="text-muted ms-auto">Supplier stock is what the suppliers hold in their bags; FC credits and
+            retainer stock are not counted yet.</small>
+    </div>
+</div>
+
+<!-- Filters -->
+<div class="card mb-3">
+    <div class="card-body py-2">
+        <div class="row g-2 align-items-center">
+            <div class="col-sm-6 col-lg-2">
+                <select class="form-select form-select-sm" id="filter-account">
+                    <option value="">All accounts</option>
+                </select>
+            </div>
+            <div class="col-sm-6 col-lg-2">
+                <select class="form-select form-select-sm" id="filter-region">
+                    <option value="">All regions</option>
+                </select>
+            </div>
+            <div class="col-sm-12 col-lg-3">
+                <input type="search" class="form-control form-control-sm" id="filter-search"
+                       placeholder="Search character or world">
+            </div>
+            <div class="col-auto">
+                <div class="form-check form-check-inline mb-0">
+                    <input class="form-check-input" type="checkbox" id="filter-tanks">
+                    <label class="form-check-label small" for="filter-tanks">Tanks below target</label>
+                </div>
+                <div class="form-check form-check-inline mb-0">
+                    <input class="form-check-input" type="checkbox" id="filter-kits">
+                    <label class="form-check-label small" for="filter-kits">Kits below target</label>
+                </div>
+            </div>
+            <div class="col-auto ms-auto small text-muted" id="filter-summary"></div>
+        </div>
+    </div>
+</div>
+
+<!-- Characters -->
+<div class="card mb-4">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <h5 class="mb-0"><i class="bi bi-person-lines-fill"></i> Characters</h5>
+        <small class="text-muted">Ticks apply to this run only; the defaults come from Settings.</small>
+    </div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-dark table-hover table-sm mb-0" id="restock-table">
+                <thead>
+                <tr>
+                    <th style="width: 2.5rem;"></th>
+                    <th>Character</th>
+                    <th>Region</th>
+                    <th class="text-end">Tanks</th>
+                    <th class="text-end">Kits</th>
+                    <th></th>
+                </tr>
+                </thead>
+                <tbody id="restock-rows">
+                <tr><td colspan="6" class="text-center text-muted py-4">Loading…</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<!-- Recent runs -->
+<div class="card">
+    <div class="card-header"><h5 class="mb-0"><i class="bi bi-clock-history"></i> Recent runs</h5></div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-dark table-hover table-sm mb-0">
+                <thead>
+                <tr><th></th><th>Ended</th><th>Kind</th><th>Reason</th><th class="text-end">Characters</th>
+                    <th class="text-end">Tanks</th><th class="text-end">Kits</th><th>Result</th></tr>
+                </thead>
+                <tbody id="restock-runs">
+                <tr><td colspan="8" class="text-center text-muted py-4">No runs yet.</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/restock.js') }}"></script>
+{% endblock %}

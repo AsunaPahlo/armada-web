@@ -4,19 +4,25 @@ Quartermaster /restock Socket.IO namespace: a thin adapter from Flask-SocketIO e
 Refuses every connection unless RESTOCK_ENABLED (env ARMADA_RESTOCK_ENABLED) is set.
 """
 import ipaddress
-import threading
 
 from flask import current_app, request
-from flask_socketio import Namespace
+from flask_login import current_user
+from flask_socketio import Namespace, join_room
 
+from app import db
+from app.models.restock import RestockRun
 from app.services.restock.ratelimit import AuthRateLimiter
 from app.services.restock.relay import RestockRelay
+from app.services.restock.runner import RestockRunner
 from app.services.restock.stores import AccountStore, SettingsStore
 from app.utils.logging import get_logger
 
 NAMESPACE = '/restock'
 TICK_SECONDS = 15
 EXTENSION = 'restock_relay'
+RUNNER_EXTENSION = 'restock_runner'
+SCHEDULER_EXTENSION = 'restock_scheduler'
+ADMIN_ROOM = 'restock_admins'
 
 logger = get_logger('Restock')
 
@@ -24,6 +30,49 @@ logger = get_logger('Restock')
 def get_relay():
     """The app's RestockRelay."""
     return current_app.extensions[EXTENSION]
+
+
+def get_runner():
+    """The app's RestockRunner."""
+    return current_app.extensions[RUNNER_EXTENSION]
+
+
+def get_restock_scheduler():
+    """The app's RestockScheduler (only present when RESTOCK_ENABLED and Armada's scheduler exists)."""
+    return current_app.extensions.get(SCHEDULER_EXTENSION)
+
+
+class RunHistory:
+    """Job-end hook: stores every run_report as a RestockRun and sends one alert per finished job."""
+
+    def __init__(self, notify):
+        self._notify = notify
+
+    def __call__(self, job, kind, report, reason_text):
+        if not isinstance(report, dict):
+            self._notify(f'Restock stopped: {reason_text or "the report was invalid"}', 'warning')
+            return
+        kind = kind if kind in ('run', 'refresh') else job.kind
+        totals = None  # (characters, tanks, kits) once the report is stored
+        try:
+            run = RestockRun.record(kind, job.reason, job.started_utc, report)
+            db.session.commit()
+            totals = (run.characters, run.tanks_given, run.kits_given)
+        except Exception:
+            db.session.rollback()
+            logger.exception(f'Could not store the report of {job.kind} {job.id}')
+        stopped = report.get('stoppedReason')
+        if stopped:
+            message, severity = f'Restock stopped: {stopped}', 'warning'
+        elif kind == 'refresh':
+            accounts = report.get('accounts')
+            count = len(accounts) if isinstance(accounts, list) else 0
+            message, severity = f'Refresh finished: {count} accounts', 'info'
+        elif totals is None:
+            message, severity = 'Restock finished (the report could not be stored)', 'warning'
+        else:
+            message, severity = 'Restock finished: {} characters, {} tanks, {} kits'.format(*totals), 'info'
+        self._notify(message, severity)
 
 
 def _in_networks(ip, networks):
@@ -105,16 +154,76 @@ class RestockNamespace(Namespace):
 
 
 def init_restock(app, socketio):
-    """Creates the relay, stores it on the app and registers the /restock namespace."""
-    lock = threading.RLock()
-
+    """
+    Creates the relay and the runner, stores them on the app, registers the /restock namespace, the job-end
+    history/alert hook, live status for the admin pages (room restock_admins on /) and their join_restock event.
+    """
     def emit(sid, event, payload):
         socketio.emit(event, payload, to=sid, namespace=NAMESPACE)
 
     def disconnect(sid):
         socketio.server.disconnect(sid, namespace=NAMESPACE)
 
+    def in_background(fn, *args):
+        """Runs fn in a background task with an app context (inline under test)."""
+        def run():
+            with app.app_context():
+                fn(*args)
+        if app.testing:
+            run()
+        else:
+            socketio.start_background_task(run)
+
+    def notify(message, severity='info'):
+        from app.services.alert_service import AlertService
+        in_background(AlertService().send_restock_notice, message, severity)
+
     relay = RestockRelay(emit, disconnect, AccountStore(), SettingsStore(), AuthRateLimiter())
+    runner = RestockRunner(relay, sleep=socketio.sleep, spawn=in_background, notify=notify)
     app.extensions[EXTENSION] = relay
-    socketio.on_namespace(RestockNamespace(NAMESPACE, app, relay, lock))
+    app.extensions[RUNNER_EXTENSION] = runner
+
+    def emit_status(*_):
+        job = relay.job
+        text, busy = relay.status
+        socketio.emit('restock_status', {
+            'text': text, 'busy': busy,
+            'job': {'id': job.id, 'kind': job.kind, 'reason': job.reason} if job else None,
+        }, to=ADMIN_ROOM, namespace='/')
+
+    relay.on_status(emit_status)
+    relay.on_job_end(RunHistory(notify))
+    relay.on_job_end(emit_status)
+
+    @socketio.on('join_restock')
+    def join_restock(*_):
+        if (current_app.config.get('RESTOCK_ENABLED') and current_user.is_authenticated
+                and current_user.is_admin):
+            join_room(ADMIN_ROOM)
+
+    socketio.on_namespace(RestockNamespace(NAMESPACE, app, relay, relay.lock))
     return relay
+
+
+def init_restock_scheduler(app, scheduler):
+    """Creates the RestockScheduler on Armada's APScheduler, stores it on the app and syncs the stored entries."""
+    from app.services import get_fleet_manager
+    from app.services.restock.schedule import RestockScheduler
+    from app.services.restock.selection import character_rows, fc_days_by_cid
+
+    relay = app.extensions[EXTENSION]
+
+    def rows():
+        with relay.lock:
+            return character_rows(relay.accounts.all(), relay.settings.get() or {}, relay._external_accounts(),
+                                  {c['account'] for c in relay.connected()})
+
+    restock_scheduler = RestockScheduler(scheduler, app.extensions[RUNNER_EXTENSION], rows,
+                                         lambda: fc_days_by_cid(get_fleet_manager(app)), app=app)
+    app.extensions[SCHEDULER_EXTENSION] = restock_scheduler
+    try:  # a broken entry or database must not stop Armada from starting; the next schedule save syncs again
+        with app.app_context():
+            restock_scheduler.sync()
+    except Exception:
+        logger.exception('Could not schedule the stored restock entries at startup')
+    return restock_scheduler

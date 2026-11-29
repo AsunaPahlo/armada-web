@@ -145,6 +145,11 @@ def create_app(config_name=None):
     # Initialize background scheduler for nightly tasks
     _init_scheduler(app)
 
+    # Scheduled restock runs ride on the same scheduler (only when the feature is on)
+    if app.config.get('RESTOCK_ENABLED') and scheduler is not None:
+        from app.routes.restock_ws import init_restock_scheduler
+        init_restock_scheduler(app, scheduler)
+
     return app
 
 

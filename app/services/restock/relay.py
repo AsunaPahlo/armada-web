@@ -7,15 +7,16 @@ account reports, and forwards messages between clients according to the routing 
 (docs/superpowers/specs/2026-11-29-quartermaster-armada-design.md in the AutoRestock repo).
 
 The relay is transport-agnostic: `emit(sid, event, payload)` and `disconnect(sid)` are injected, so it can be
-tested without Socket.IO. All public methods are called from the Socket.IO handlers (or the tick task) inside
-an app context.
+tested without Socket.IO. All public methods are called from the Socket.IO handlers, the tick task or the
+RestockRunner inside an app context, holding `relay.lock`.
 """
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from app.models.restock import RestockKey
-from app.services.restock.settings import settings_error
 from app.utils.logging import get_logger
 
 logger = get_logger('Restock')
@@ -36,6 +37,7 @@ class Connection:
     role: str = ''
     account: str = ''
     external: bool = False
+    seq: int = 0               # last `seq` sent to this connection (every server->client event is numbered)
 
     @property
     def authed(self):
@@ -51,7 +53,8 @@ class Job:
     accounts: set = field(default_factory=set)    # accounts being restocked / refreshed
     suppliers: set = field(default_factory=set)   # supplier accounts (run)
     reason: str = ''
-    started_at: float = 0.0
+    started_at: float = 0.0                       # relay clock (monotonic)
+    started_utc: datetime = field(default_factory=datetime.utcnow)
 
 
 class JobRejected(Exception):
@@ -86,7 +89,7 @@ def _valid_characters(characters):
 class RestockRelay:
 
     def __init__(self, emit, disconnect, accounts, settings, limiter, clock=time.monotonic):
-        self._emit = emit
+        self._raw_emit = emit
         self._disconnect = disconnect
         self.accounts = accounts
         self.settings = settings
@@ -103,6 +106,40 @@ class RestockRelay:
         self.status = ('', False)  # the distributor's last run_status (text, busy)
         self.last_report = None    # {kind, report, reason, ended_at} of the last finished job
         self._last_heartbeat = 0.0
+        self._restock_end_held = False
+        self.lock = threading.RLock()  # held around every call into the relay (Socket.IO handlers, tick, runner)
+        self._status_hooks = []
+        self._job_end_hooks = []
+        self._launcher_reply_hooks = []
+        self._armada_requests = set()  # ids of send_launcher commands awaiting the launcher's reply
+
+    # --- hooks ---
+
+    def on_status(self, callback):
+        """callback(text, busy) whenever the status line changes."""
+        self._status_hooks.append(callback)
+
+    def on_job_end(self, callback):
+        """callback(job, kind, report or None, reason_text) when a job ends; reason_text says why it ended
+        without a report ('' when it has one)."""
+        self._job_end_hooks.append(callback)
+
+    def on_launcher_reply(self, callback):
+        """callback(id, body) for the launcher's reply to a send_launcher command."""
+        self._launcher_reply_hooks.append(callback)
+
+    def set_status(self, text, busy):
+        """Stores the status line (the distributor's run_status, or the runner's progress) and tells the hooks."""
+        self.status = (text, busy)
+        self._call(self._status_hooks, text, busy)
+
+    @staticmethod
+    def _call(hooks, *args):
+        for hook in list(hooks):
+            try:
+                hook(*args)
+            except Exception:  # a failing hook must not break the relay
+                logger.exception('Restock hook failed')
 
     # --- introspection ---
 
@@ -110,6 +147,33 @@ class RestockRelay:
         """Authenticated connections, for the admin page."""
         return [{'role': c.role, 'account': c.account, 'key_name': c.key_name, 'external': c.external}
                 for c in self._conns.values() if c.authed]
+
+    def connected_distributor(self):
+        return self._distributor is not None
+
+    def launcher_connected(self):
+        return self._launcher is not None
+
+    def distributor_account(self):
+        """The launcher nickname of the distributor's client: the live distributor's key, else the newest
+        non-revoked distributor key. None when there is none."""
+        if self._distributor is not None:
+            return self._conns[self._distributor].account
+        key = (RestockKey.query.filter_by(role='distributor', revoked_at=None)
+               .order_by(RestockKey.created_at.desc(), RestockKey.id.desc()).first())
+        return key.account if key else None
+
+    def _emit(self, sid, event, payload):
+        """
+        Every event to a client goes through here and carries `seq`: a per-connection counter from 1, so the
+        client can apply events in the order they were sent whatever its Socket.IO library does. The counter
+        lives on the Connection, so it restarts for a new sid and goes away on disconnect.
+        """
+        conn = self._conns.get(sid)
+        if conn is not None:
+            conn.seq += 1
+            payload = {**payload, 'seq': conn.seq}
+        self._raw_emit(sid, event, payload)
 
     # --- connection lifecycle ---
 
@@ -155,6 +219,7 @@ class RestockRelay:
         elif key.role == 'distributor':
             self._distributor = sid
             self._send(sid, 'distributor', {'type': 'accounts_snapshot', 'accounts': self._snapshot()})
+            self.push_settings()
             self._to_workers({'type': 'distributor_presence', 'online': True})
         elif key.role == 'launcher':
             self._launcher = sid
@@ -190,6 +255,7 @@ class RestockRelay:
         elif conn.role == 'launcher' and self._launcher == sid:
             self._launcher = None
             self._fail_pending('launcher', 'Launcher disconnected', 'launcher')
+            self._fail_armada_requests('Launcher disconnected')
         logger.info(f"Disconnected {conn.key_name}")
 
     def revoke(self, key_id):
@@ -209,7 +275,7 @@ class RestockRelay:
             return
         if now - job.started_at > JOB_TIMEOUT:
             logger.warning(f"{job.kind} {job.id} had no report after 6 hours; ending it")
-            self._end_job()
+            self._end_job(reason_text='no report after 6 hours')
             return
         if now - self._last_heartbeat >= HEARTBEAT_INTERVAL:
             self._launcher_command('heartbeat')
@@ -276,14 +342,23 @@ class RestockRelay:
         self._launcher_command('restock_begin')
         return job
 
-    def _end_job(self):
+    def _end_job(self, kind=None, report=None, reason_text=''):
         job = self.job
         if job is None:
             return
         self.job = None
         self.pending.clear()
-        self._launcher_command('restock_end')
-        logger.info(f"Ended {job.kind} {job.id}")
+        logger.info(f"Ended {job.kind} {job.id}{': ' + reason_text if reason_text else ''}")
+        # A hook closing a client calls hold_restock_end() and ends restock mode itself once the launcher has
+        # answered the close (the launcher refuses a close outside restock mode).
+        self._restock_end_held = False
+        self._call(self._job_end_hooks, job, kind or job.kind, report, reason_text)
+        if not self._restock_end_held:
+            self._launcher_command('restock_end')
+
+    def hold_restock_end(self):
+        """From a job-end hook: restock_end is not sent now; the hook sends it later (launcher_command)."""
+        self._restock_end_held = True
 
     def _launcher_command(self, kind):
         """Armada's own restock-mode command to the launcher (failures are only logged)."""
@@ -292,6 +367,52 @@ class RestockRelay:
             return
         # Not tracked in pending: the launcher's answer comes back addressed to 'armada' and is only logged.
         self._send(self._launcher, 'launcher', {'type': 'launcher', 'kind': kind})
+
+    def launcher_command(self, kind):
+        """Armada's restock-mode command (restock_begin, heartbeat, restock_end) outside a job (the runner)."""
+        self._launcher_command(kind)
+
+    def send_launcher(self, kind, nickname=None):
+        """
+        Sends Armada's own launcher command (launch, close, ...) and returns its envelope id; the launcher's reply
+        goes to the on_launcher_reply hooks. None when the launcher is not connected.
+        """
+        if self._launcher is None:
+            return None
+        id = uuid.uuid4().hex
+        body = {'type': 'launcher', 'kind': kind}
+        if nickname is not None:
+            body['nickname'] = nickname
+        self._armada_requests.add(id)
+        self._send(self._launcher, 'launcher', body, id=id)
+        return id
+
+    def _fail_armada_requests(self, error):
+        ids, self._armada_requests = self._armada_requests, set()
+        for id in ids:
+            self._call(self._launcher_reply_hooks, id, {'type': 'launcher_reply', 'ok': False, 'error': error})
+
+    # --- settings ---
+
+    def push_settings(self):
+        """Sends the stored settings to the distributor (on its authentication and whenever they change)."""
+        settings = self.settings.get()
+        if settings is not None:
+            self._to_distributor({'type': 'settings', 'settings': settings})
+
+    def _store_distributor_character(self, conn, body):
+        cid, name, world = body.get('cid'), body.get('name'), body.get('world')
+        if not (_is_int(cid, 0, 2 ** 64 - 1) and _is_text(name) and _is_text(world)):
+            self._drop(conn, 'invalid distributor_character')
+            return
+        settings = self.settings.get()
+        if settings is None:
+            self._drop(conn, 'distributor_character without stored settings')
+            return
+        settings = {**settings, 'distributorCid': cid, 'distributorName': f'{name}@{world}'}
+        self.settings.put(settings, f'distributor:{conn.key_name}')
+        logger.info(f"Distributor character is {name}@{world}")
+        self.push_settings()
 
     # --- messages ---
 
@@ -359,21 +480,18 @@ class RestockRelay:
         elif kind == 'request_abort':
             self.abort('ingame')
         elif kind == 'settings_put':
-            settings = body.get('settings')
-            error = settings_error(settings)
-            if error:
-                self._drop(conn, f'invalid settings: {error}')
-            else:
-                self.settings.put(settings, f'distributor:{conn.key_name}')
+            self._drop(conn, 'settings_put ignored: settings are edited in Armada')
+        elif kind == 'distributor_character':
+            self._store_distributor_character(conn, body)
         elif kind == 'run_status':
-            self.status = (str(body.get('text', '')), bool(body.get('busy')))
+            self.set_status(str(body.get('text', '')), bool(body.get('busy')))
         elif kind == 'run_report':
             if self.job is None:
                 self._drop(conn, 'run_report without a job')
                 return True
             self.last_report = {'kind': body.get('kind'), 'report': body.get('report'),
                                 'reason': self.job.reason, 'ended_at': self._clock()}
-            self._end_job()
+            self._end_job(kind=body.get('kind'), report=body.get('report'))
         else:
             return False
         return True
@@ -437,6 +555,9 @@ class RestockRelay:
             if to == 'armada':
                 if not body.get('ok'):
                     logger.info(f"Launcher refused Armada's command {id}: {body.get('error')}")
+                if id in self._armada_requests:
+                    self._armada_requests.discard(id)
+                    self._call(self._launcher_reply_hooks, id, body)
                 return
             requester = self.pending.get(id)
             if requester is not None and requester[1] == 'launcher':
@@ -475,7 +596,7 @@ class RestockRelay:
     def _on_distributor_lost(self):
         if self.job is not None:
             logger.warning(f"Distributor disconnected during {self.job.kind} {self.job.id}; ending it")
-            self._end_job()
+            self._end_job(reason_text='the distributor disconnected')
 
     # --- helpers ---
 
