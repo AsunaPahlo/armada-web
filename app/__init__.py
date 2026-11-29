@@ -50,6 +50,9 @@ def create_app(config_name=None):
     def inject_version():
         return {'app_version': __version__}
 
+    from app.utils.csrf import csrf_token
+    app.jinja_env.globals['csrf_token'] = csrf_token
+
     # Register blueprints
     from app.routes.dashboard import dashboard_bp
     from app.routes.api import api_bp
