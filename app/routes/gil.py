@@ -253,4 +253,18 @@ def api_data():
         'characters': characters,
         'total_gil': total_gil,
         'stats': stats,
+        'by_tag': _gil_by_tag(characters),
     })
+
+
+def _gil_by_tag(characters: list) -> list:
+    """Current gil grouped by the tags of each character's FC."""
+    from app.models.tag import get_all_fc_tags_map
+    from app.services import get_fleet_manager
+    from app.services.gil_by_tag import compute_gil_by_tag
+
+    return compute_gil_by_tag(
+        characters,
+        get_fleet_manager().get_character_fc_ids(),
+        get_all_fc_tags_map(),
+    )
