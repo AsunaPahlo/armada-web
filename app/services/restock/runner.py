@@ -9,6 +9,11 @@ Failures (launcher offline, launch refused, distributor did not connect) close w
 and send an alert. A close is always answered (or timed out) before restock mode ends: the launcher refuses a close
 outside restock mode.
 
+A run with several distributor characters runs in sections (see the relay). When a later section's distributor
+client is not connected, the relay asks the runner (section_client_needed): it launches that client the same way,
+waits up to the step timeout, then starts the section, or has the relay skip it ("distributor client unavailable:
+..."). Every client the runner launched for a run is closed once the run ends, before restock mode ends.
+
 The wait runs in a background task (`spawn`) and never holds the relay's lock while sleeping; every call into the
 relay is made under `relay.lock`.
 """
@@ -58,10 +63,11 @@ class RestockRunner:
         self.busy = False            # an unattended start is in progress (launching / waiting)
         self._abort = False
         self._replies = {}           # launcher command id -> reply body
-        self._close_after = None     # (job id, account) of the run whose client the runner launched
+        self._close_after = None     # (job id, [accounts]) of the run whose clients the runner launched
         self._last_heartbeat = 0.0
         relay.on_launcher_reply(self._on_launcher_reply)
         relay.on_job_end(self._on_job_end)
+        relay.section_client_needed = self._on_section_client_needed
 
     def start(self, cids, reason, include_external=frozenset(), unattended=False):
         """(ok, message). Unattended without a distributor: (True, ...) once the launch sequence is under way."""
@@ -79,7 +85,7 @@ class RestockRunner:
             if not unattended:
                 return False, 'The distributor is not connected'
             settings = relay.settings.get()
-            account = relay.distributor_account()
+            account = relay.first_section_account(cids, include_external)
             failure = None
             if settings is None:
                 failure = 'no restock settings stored'
@@ -141,7 +147,7 @@ class RestockRunner:
                     logger.info(f"Unattended start ({reason}) gave way to {job.kind} {job.id} ({job.reason})")
                 handed_over = True
                 if ours:
-                    self._close_after = (job.id, account)
+                    self._close_later(job.id, account)
         except LaunchRefused as e:
             ours = False
             self._fail(str(e))
@@ -161,26 +167,35 @@ class RestockRunner:
                     self.busy = False
                     self._replies.clear()
             if clean_up:
-                self._close_and_end_restock_mode(account if ours else None, reset_status=True)
+                self._close_and_end_restock_mode([account] if ours else [], reset_status=True)
 
-    def _close_and_end_restock_mode(self, account, reset_status=False):
-        """Closes account's client (if given) and waits for the answer, then ends restock mode; clears busy."""
+    def _close_later(self, job_id, account):
+        """Remembers that the runner launched account's client for the job, to close it when the job ends."""
+        if self._close_after is not None and self._close_after[0] == job_id:
+            if account not in self._close_after[1]:
+                self._close_after[1].append(account)
+        else:
+            self._close_after = (job_id, [account])
+
+    def _close_and_end_restock_mode(self, accounts, reset_status=False):
+        """Closes each account's client and waits for each answer, then ends restock mode; clears busy."""
         relay = self._relay
         try:
-            if account is not None:
-                with relay.lock:
-                    close_id = relay.send_launcher('close', account)
-                reply = None
-                if close_id is not None:
-                    reply = self._poll(lambda: self._replies.pop(close_id, None), self._clock() + CLOSE_TIMEOUT,
-                                       abortable=False)
-                if reply is None or not reply.get('ok'):
-                    why = 'no answer yet' if reply is None else reply.get('error') or 'refused'  # it may close later
-                    message = f'Restock: the distributor client ({account}) was not closed: {why}'
-                    logger.warning(message)
-                    self._send_alert(message)
-        except Exception:
-            logger.exception(f'Closing the distributor client ({account}) failed')
+            for account in accounts:
+                try:
+                    with relay.lock:
+                        close_id = relay.send_launcher('close', account)
+                    reply = None
+                    if close_id is not None:
+                        reply = self._poll(lambda: self._replies.pop(close_id, None),
+                                           self._clock() + CLOSE_TIMEOUT, abortable=False)
+                    if reply is None or not reply.get('ok'):
+                        why = 'no answer yet' if reply is None else reply.get('error') or 'refused'  # may close later
+                        message = f'Restock: the distributor client ({account}) was not closed: {why}'
+                        logger.warning(message)
+                        self._send_alert(message)
+                except Exception:
+                    logger.exception(f'Closing the distributor client ({account}) failed')
         finally:
             with relay.lock:
                 self.busy = False
@@ -208,7 +223,7 @@ class RestockRunner:
             reply = self._replies.pop(launch_id, None) if launch_id else None
             if reply is not None and not reply.get('ok'):
                 raise LaunchRefused(f"the launcher could not launch {account}: {reply.get('error')}")
-            return True if self._relay.connected_distributor() else None
+            return True if self._relay.distributor_connected(account) else None
         if self._poll(check, deadline) is None:
             raise StartFailed('the distributor did not connect')
 
@@ -253,16 +268,78 @@ class RestockRunner:
     def _on_job_end(self, job, kind, report, reason_text):
         if self._close_after is None or self._close_after[0] != job.id:
             return
-        _, account = self._close_after
+        _, accounts = self._close_after
         self._close_after = None
-        logger.info(f"Closing the distributor client ({account}) launched for {job.kind} {job.id}")
+        logger.info(f"Closing the distributor client(s) ({', '.join(accounts)}) launched for {job.kind} {job.id}")
         self._relay.hold_restock_end()
         self.busy, self._abort = True, False
         self._last_heartbeat = self._clock()  # the relay kept restock mode alive during the job
         try:
-            self._spawn(lambda: self._close_and_end_restock_mode(account))
+            self._spawn(lambda: self._close_and_end_restock_mode(accounts))
         except Exception:
             logger.exception('Could not start the close task; closing without waiting for the answer')
             self.busy = False
-            self._relay.send_launcher('close', account)
+            for account in accounts:
+                self._relay.send_launcher('close', account)
             self._relay.launcher_command('restock_end')
+
+    def _on_section_client_needed(self, job, index, account):
+        """Relay hook (under its lock): a run section's distributor client is not connected; launch it."""
+        if self.busy:
+            self._relay.skip_section(job.id, index, 'distributor client unavailable: the runner is busy')
+            return
+        minutes = (job.settings or {}).get('stepTimeoutMinutes') or DEFAULT_STEP_TIMEOUT_MINUTES
+        self.busy, self._abort = True, False
+        self._last_heartbeat = self._clock()
+        self._relay.set_status(f'Launching the distributor client ({account})', True)
+        try:
+            self._spawn(lambda: self._launch_section(job.id, index, account, 60.0 * minutes))
+        except Exception:
+            logger.exception('Could not start the section launch task')
+            self.busy = False
+            self._relay.skip_section(job.id, index, 'distributor client unavailable: internal error')
+
+    def _launch_section(self, job_id, index, account, timeout):
+        """Background: launches the section's client, waits for it, then starts the section or has it skipped."""
+        relay = self._relay
+        deadline = self._clock() + timeout
+        ours = False
+        try:
+            running = self._client_running(account, deadline)
+            launch_id = None
+            if running is not True:
+                with relay.lock:
+                    launch_id = relay.send_launcher('launch', account)
+                    if launch_id is None:
+                        raise StartFailed('launcher offline')
+                    ours = running is False
+            self._wait_for_distributor(launch_id, account, deadline)
+            with relay.lock:
+                relay.start_section(job_id, index)
+        except LaunchRefused as e:
+            ours = False
+            self._skip_section(job_id, index, str(e))
+        except Aborted:
+            with relay.lock:
+                relay.abort('manual')
+        except StartFailed as e:
+            self._skip_section(job_id, index, str(e))
+        except Exception:
+            logger.exception(f'Launching the distributor client ({account}) for a run section failed')
+            self._skip_section(job_id, index, 'internal error')
+        finally:
+            with relay.lock:
+                if ours:
+                    if relay.job is not None and relay.job.id == job_id:
+                        self._close_later(job_id, account)
+                    else:  # the run ended meanwhile: close it now
+                        relay.send_launcher('close', account)
+                self.busy = False
+                self._replies.clear()
+
+    def _skip_section(self, job_id, index, why):
+        message = f'Restock: the distributor client for section {index + 1} is unavailable: {why}'
+        logger.warning(message)
+        self._send_alert(message)
+        with self._relay.lock:
+            self._relay.skip_section(job_id, index, f'distributor client unavailable: {why}')
