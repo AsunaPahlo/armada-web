@@ -142,3 +142,25 @@ def test_settings_import_rejects_invalid(admin, bad):
 
 def test_settings_import_requires_csrf(admin):
     assert _post(admin, '/restock/settings/import', SETTINGS).status_code == 403
+
+
+def test_keys_page_hides_revoked_keys_behind_a_toggle(admin):
+    from app.models.restock import RestockKey
+    from app import db
+    live, _ = RestockKey.create('Live client', 'worker', 'Live', False, 'admin')
+    gone, _ = RestockKey.create('Gone client', 'worker', 'Gone', False, 'admin')
+    db.session.add_all([live, gone])
+    db.session.commit()
+    gone.revoke()
+    db.session.commit()
+    page = admin.get('/restock/keys').get_data(as_text=True)
+    row = re.search(r'<tr[^>]*data-revoked[^>]*>(?:(?!</tr>).)*Gone client', page, re.S)
+    assert row is not None and 'd-none' in row.group(0)
+    assert 'Show revoked (1)' in page
+    assert 'Live client' in page
+
+
+def test_create_key_offers_client_and_launcher_only(admin):
+    page = admin.get('/restock/keys').get_data(as_text=True)
+    options = re.findall(r'<option value="(\w+)">([^<]+)</option>', page)
+    assert options == [('worker', 'Client'), ('launcher', 'Launcher')]
