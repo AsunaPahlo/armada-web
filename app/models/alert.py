@@ -40,6 +40,16 @@ class AlertSettings(db.Model):
     workshop_disabled_enabled = db.Column(db.Boolean, default=False)
     workshop_disabled_cooldown_minutes = db.Column(db.Integer, default=1440)  # Daily default
 
+    # Harbormaster alerts (from its status reports; restock feature only)
+    hm_offline_enabled = db.Column(db.Boolean, default=True)
+    hm_offline_minutes = db.Column(db.Integer, default=15)
+    hm_paused_enabled = db.Column(db.Boolean, default=True)
+    hm_paused_hours = db.Column(db.Float, default=2.0)
+    hm_force_close_enabled = db.Column(db.Boolean, default=True)
+    hm_force_close_count = db.Column(db.Integer, default=3)
+    hm_force_close_hours = db.Column(db.Float, default=2.0)
+    hm_cooldown_minutes = db.Column(db.Integer, default=120)
+
     # Email (SMTP) settings
     email_enabled = db.Column(db.Boolean, default=False)
     smtp_host = db.Column(db.String(255), nullable=True)
@@ -135,6 +145,14 @@ class AlertSettings(db.Model):
             ('unbuilt_subs_cooldown_minutes', 'INTEGER DEFAULT 1440'),
             ('workshop_disabled_enabled', 'BOOLEAN DEFAULT 0'),
             ('workshop_disabled_cooldown_minutes', 'INTEGER DEFAULT 1440'),
+            ('hm_offline_enabled', 'BOOLEAN DEFAULT 1'),
+            ('hm_offline_minutes', 'INTEGER DEFAULT 15'),
+            ('hm_paused_enabled', 'BOOLEAN DEFAULT 1'),
+            ('hm_paused_hours', 'FLOAT DEFAULT 2'),
+            ('hm_force_close_enabled', 'BOOLEAN DEFAULT 1'),
+            ('hm_force_close_count', 'INTEGER DEFAULT 3'),
+            ('hm_force_close_hours', 'FLOAT DEFAULT 2'),
+            ('hm_cooldown_minutes', 'INTEGER DEFAULT 120'),
         ]
 
         for col_name, col_def in migrations:

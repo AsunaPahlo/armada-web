@@ -749,6 +749,19 @@ This is an automated alert from Armada Fleet Dashboard.
             return
         self._dispatch_alert(RESTOCK_ALERT_TYPE, 'restock', 'Quartermaster', message, severity, settings)
 
+    def send_harbormaster_alert(self, key: str, message: str, severity: str, cooldown_minutes: int):
+        """
+        An alert about Harbormaster (key: offline, paused, force_close:<account>), sent like a restock notice
+        (admins only) unless the same key was sent within cooldown_minutes. Nothing is sent while alerts are off.
+        """
+        settings = AlertSettings.get_settings()
+        if not settings.alerts_enabled:
+            return
+        target = f'harbormaster:{key}'
+        if self._is_in_cooldown(RESTOCK_ALERT_TYPE, target, cooldown_minutes):
+            return
+        self._dispatch_alert(RESTOCK_ALERT_TYPE, target, 'Harbormaster', message, severity, settings)
+
     def _send_email(self, message: str, severity: str, settings: AlertSettings) -> bool:
         """Send email notification via SMTP. Used for test notifications."""
         try:

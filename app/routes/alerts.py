@@ -75,6 +75,17 @@ def save_settings():
     settings.workshop_disabled_enabled = request.form.get('workshop_disabled_enabled') == 'on'
     settings.workshop_disabled_cooldown_minutes = int(request.form.get('workshop_disabled_cooldown_minutes', 1440))
 
+    # Harbormaster alerts (the fields are only on the form when the restock feature is on)
+    if 'hm_offline_minutes' in request.form:
+        settings.hm_offline_enabled = request.form.get('hm_offline_enabled') == 'on'
+        settings.hm_offline_minutes = int(request.form.get('hm_offline_minutes', 15))
+        settings.hm_paused_enabled = request.form.get('hm_paused_enabled') == 'on'
+        settings.hm_paused_hours = float(request.form.get('hm_paused_hours', 2.0))
+        settings.hm_force_close_enabled = request.form.get('hm_force_close_enabled') == 'on'
+        settings.hm_force_close_count = int(request.form.get('hm_force_close_count', 3))
+        settings.hm_force_close_hours = float(request.form.get('hm_force_close_hours', 2.0))
+        settings.hm_cooldown_minutes = int(request.form.get('hm_cooldown_minutes', 120))
+
     # Email settings
     settings.email_enabled = request.form.get('email_enabled') == 'on'
     settings.smtp_host = request.form.get('smtp_host', '').strip() or None
@@ -142,6 +153,17 @@ def save_settings_json():
     # Workshop-disabled settings
     settings.workshop_disabled_enabled = data.get('workshop_disabled_enabled', False)
     settings.workshop_disabled_cooldown_minutes = int(data.get('workshop_disabled_cooldown_minutes', 1440))
+
+    # Harbormaster alerts (the fields are only on the form when the restock feature is on)
+    if 'hm_offline_minutes' in data:
+        settings.hm_offline_enabled = bool(data.get('hm_offline_enabled', False))
+        settings.hm_offline_minutes = int(data.get('hm_offline_minutes', 15))
+        settings.hm_paused_enabled = bool(data.get('hm_paused_enabled', False))
+        settings.hm_paused_hours = float(data.get('hm_paused_hours', 2.0))
+        settings.hm_force_close_enabled = bool(data.get('hm_force_close_enabled', False))
+        settings.hm_force_close_count = int(data.get('hm_force_close_count', 3))
+        settings.hm_force_close_hours = float(data.get('hm_force_close_hours', 2.0))
+        settings.hm_cooldown_minutes = int(data.get('hm_cooldown_minutes', 120))
 
     # Email settings
     settings.email_enabled = data.get('email_enabled', False)

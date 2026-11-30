@@ -164,6 +164,67 @@
                 </div>
             </div>
         </div>
+        {% if config.RESTOCK_ENABLED and current_user.is_admin %}
+        <!-- Harbormaster Alerts (from its status reports to the restock relay) -->
+        <div class="col-12 mb-3">
+            <div class="settings-card h-100">
+                <h6 class="mb-2"><i class="bi bi-display"></i> Harbormaster Alerts</h6>
+                <p class="small text-muted mb-3">From Harbormaster's status reports (it needs Armada turned on in its
+                    Settings). Sent as restock notices, which only admins see.</p>
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <div class="form-check form-switch mb-2">
+                            <input class="form-check-input" type="checkbox" id="hm_offline_enabled"
+                                   name="hm_offline_enabled" {{ 'checked' if settings.hm_offline_enabled }}>
+                            <label class="form-check-label" for="hm_offline_enabled">Offline</label>
+                        </div>
+                        <div class="input-group input-group-sm">
+                            <span class="input-group-text">no report for</span>
+                            <input type="number" class="form-control" name="hm_offline_minutes"
+                                   value="{{ settings.hm_offline_minutes }}" min="2">
+                            <span class="input-group-text">min</span>
+                        </div>
+                    </div>
+                    <div class="col-md-4">
+                        <div class="form-check form-switch mb-2">
+                            <input class="form-check-input" type="checkbox" id="hm_paused_enabled"
+                                   name="hm_paused_enabled" {{ 'checked' if settings.hm_paused_enabled }}>
+                            <label class="form-check-label" for="hm_paused_enabled">Paused too long</label>
+                        </div>
+                        <div class="input-group input-group-sm">
+                            <span class="input-group-text">paused for</span>
+                            <input type="number" class="form-control" name="hm_paused_hours"
+                                   value="{{ settings.hm_paused_hours }}" min="0.25" step="0.25">
+                            <span class="input-group-text">h</span>
+                        </div>
+                    </div>
+                    <div class="col-md-4">
+                        <div class="form-check form-switch mb-2">
+                            <input class="form-check-input" type="checkbox" id="hm_force_close_enabled"
+                                   name="hm_force_close_enabled" {{ 'checked' if settings.hm_force_close_enabled }}>
+                            <label class="form-check-label" for="hm_force_close_enabled">Force-close loop</label>
+                        </div>
+                        <div class="input-group input-group-sm">
+                            <input type="number" class="form-control" name="hm_force_close_count"
+                                   value="{{ settings.hm_force_close_count }}" min="2">
+                            <span class="input-group-text">times in</span>
+                            <input type="number" class="form-control" name="hm_force_close_hours"
+                                   value="{{ settings.hm_force_close_hours }}" min="0.5" max="6" step="0.5">
+                            <span class="input-group-text">h</span>
+                        </div>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small mb-1">Cooldown between the same alert:</label>
+                        <div class="input-group input-group-sm">
+                            <input type="number" class="form-control" name="hm_cooldown_minutes"
+                                   value="{{ settings.hm_cooldown_minutes }}" min="5">
+                            <span class="input-group-text">minutes</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        {% endif %}
     </div>
 
     <!-- Section: Notification Channels -->
@@ -504,6 +565,7 @@ async function saveSettings() {
 
     // Handle checkboxes explicitly (unchecked = false)
     ['alerts_enabled', 'low_supply_enabled', 'idle_sub_enabled', 'not_farming_enabled', 'not_farming_use_fc_target_level', 'unbuilt_subs_enabled', 'workshop_disabled_enabled',
+     'hm_offline_enabled', 'hm_paused_enabled', 'hm_force_close_enabled',
      'discord_enabled', 'pushover_enabled', 'email_enabled', 'smtp_use_auth', 'smtp_use_tls'].forEach(field => {
         data[field] = formData.has(field);
     });

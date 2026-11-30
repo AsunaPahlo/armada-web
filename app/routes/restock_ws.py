@@ -283,6 +283,19 @@ def init_restock_scheduler(app, scheduler):
     restock_scheduler = RestockScheduler(scheduler, app.extensions[RUNNER_EXTENSION], rows,
                                          lambda: fc_days_by_cid(get_fleet_manager(app)), app=app)
     app.extensions[SCHEDULER_EXTENSION] = restock_scheduler
+
+    from apscheduler.triggers.interval import IntervalTrigger
+    from app.services.restock.harbormaster_watch import WATCH_SECONDS, watch_harbormaster
+
+    def watch():
+        try:
+            with app.app_context():
+                watch_harbormaster(relay)
+        except Exception:
+            logger.exception('Harbormaster alert check failed')
+
+    scheduler.add_job(watch, IntervalTrigger(seconds=WATCH_SECONDS), id='restock_harbormaster_watch',
+                      name='Harbormaster alerts', replace_existing=True)
     try:  # a broken entry or database must not stop Armada from starting; the next schedule save syncs again
         with app.app_context():
             restock_scheduler.sync()
