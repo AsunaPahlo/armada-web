@@ -4,8 +4,8 @@ Helper for scripts/quartermaster_e2e.py: works on the E2E run's own database thr
 Run with SQLALCHEMY_DATABASE_URI pointing at the temporary database (never data/armada.db):
 
     python scripts/quartermaster_e2e_helper.py setup <out.json> <admin password>
-        creates the admin user and the restock keys (launcher; distributor "Dist"; workers "Main", "Alt";
-        external worker "Friend") and writes {key name: plaintext} to out.json
+        creates the admin user and the restock keys (launcher; distributors "Dist" and "DistNA"; workers "Main",
+        "Alt", "NaAlt"; external worker "Friend") and writes {key name: plaintext} to out.json
 """
 import json
 import os
@@ -20,6 +20,8 @@ KEYS = [
     ('Main', 'worker', 'Main', False),
     ('Alt', 'worker', 'Alt', False),
     ('Friend', 'worker', 'Friend', True),
+    ('distributorNA', 'distributor', 'DistNA', False),  # the NA distributor (scenario E)
+    ('NaAlt', 'worker', 'NaAlt', False),
 ]
 
 

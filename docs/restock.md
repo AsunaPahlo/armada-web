@@ -25,12 +25,14 @@ Restart Armada. Admins then get **Restock Keys** in their user menu.
 Create one key per client on **Restock Keys**. The key decides who the client is:
 
 - **Launcher**: Harbormaster on the game PC (its `ARMADA_KEY`). Not tied to an account.
-- **Distributor**: the distributor's plugin. Set the account nickname its client runs on (as named in Harbormaster's `config.json`).
+- **Distributor**: a distributor client's plugin. Set the account nickname its client runs on (as named in Harbormaster's `config.json`).
+  The client is also the worker for that account: its characters are reported, served and can supply like any
+  worker's (never by a distributor on the same account). Do not also give that account a Worker key.
 - **Worker**: one per account's plugin, with that account's nickname. Tick **External** for a friend's account:
   it is only restocked when ticked for a manual run, never used as a supplier, and never in scheduled runs.
 
-A key is shown once. Revoking it disconnects its client immediately. Only one distributor and one launcher can be
-connected at a time; a client reconnecting with the same key replaces its old connection.
+A key is shown once. Revoking it disconnects its client immediately. One client per account (worker or distributor) and one launcher can be
+connected at a time, so several distributor clients can be connected, one per account; a client reconnecting with the same key replaces its old connection.
 
 ## The pages
 
@@ -72,8 +74,19 @@ This is where the restock settings live. The plugin's Settings tab only shows th
 and kit targets, the meeting aetheryte, the step and gather timeouts, which characters are Included and which are
 Suppliers, and per-character target overrides. **Save and send to distributor** stores them and pushes them to the
 distributor's plugin at once; when the distributor is not connected the page says "Saved; sent when the distributor
-connects", and they are sent as soon as it authenticates. The distributor character is shown read-only: it is set from the distributor's client
-with the "Use this character as the distributor" button, and is kept when you save. An existing settings document
+connects", and they are sent as soon as it authenticates.
+
+**Distributors and regions.** The Distributors list holds every distributor character in run order. Add one with
+the "Use this character as the distributor" button in its client, or tick it in the Distributor column (offered
+for accounts that have a Distributor key); remove or reorder them here. With two or more, a run is split into
+*sections*: each submarine alt goes to the distributor that meets it most easily (same region first, then one whose
+region can travel to the alt's, then one the alt can travel to, then a meeting world both can reach), and the
+distributors run their sections one after another, each on its own client (Armada launches a section's client
+through the launcher when it is not connected, and closes it after the run). The **Travel between regions** matrix
+says which regions each region can travel to (today NA, EU and JP can reach OCE, nothing else); a region's
+**meeting world** is where two characters from regions that can't reach each other meet when both can reach that
+region (none set: that region is not used). The Restock page shows the section running, and the run ends with one
+combined report. With a single distributor nothing changes: one section, planned by the plugin as before. An existing settings document
 can also be imported with `POST /restock/settings/import` (keys the settings do not use are dropped).
 
 ### Schedule

@@ -20,6 +20,9 @@ Scenarios:
      distributor client, the run completes and the client is closed again.
   D  the external worker Friend never receives an order (its character is included, and posted by B, but its
      account is never ticked).
+  E  two regions: an EU distributor (Dist, launched by Armada for its section) and an NA one (DistNA) serve one
+     run in two sections; the NA distributor meets the EU supplier on the OCE meeting world (Ravana). One combined
+     report; the client Armada launched is closed and restock mode ends once.
 Prints PASS/FAIL per scenario with evidence lines; every child process is killed at the end.
 """
 import argparse
@@ -56,12 +59,18 @@ CHARACTERS = {
         {'cid': 2002, 'name': 'Alt Supplier', 'homeWorld': 'Moogle', 'ceruleum': 0, 'repairKits': 0,
          'hasSubmarines': True, 'storageTanks': 100000, 'storageKits': 50000},
     ],
+    'NaAlt': [
+        {'cid': 4001, 'name': 'Na One', 'homeWorld': 'Gilgamesh', 'ceruleum': 0, 'repairKits': 0,
+         'hasSubmarines': True},
+    ],
     'Friend': [
         {'cid': 3001, 'name': 'Friend One', 'homeWorld': 'Moogle', 'ceruleum': 0, 'repairKits': 0,
          'hasSubmarines': True},
     ],
 }
 DISTRIBUTOR = {'cid': 9001, 'name': 'Dist Self', 'world': 'Moogle', 'tanks': 100, 'kits': 50}
+DISTRIBUTOR_NA = {'cid': 9002, 'name': 'Dist Na', 'world': 'Gilgamesh', 'tanks': 100, 'kits': 50}
+NA_CID = 4001
 SUPPLIER_CID = 2002
 FRIEND_CID = 3001
 SERVED_CIDS = (1001, 1002, 2001)  # included, with submarines, below target, on the owner's accounts
@@ -314,9 +323,8 @@ class Harness:
         return [self.exe, mode, '--url', self.url, '--key', key, '--delay-ms', str(ACTION_DELAY_MS),
                 '--trace-transport'] + extra
 
-    def distributor_args(self, tag='distributor'):
-        d = DISTRIBUTOR
-        return self.e2e_args('distributor', self.keys['distributor'],
+    def distributor_args(self, tag='distributor', d=DISTRIBUTOR, key='distributor'):
+        return self.e2e_args('distributor', self.keys[key],
                              ['--cid', str(d['cid']), '--name', d['name'], '--world', d['world'],
                               '--tanks', str(d['tanks']), '--kits', str(d['kits']), '--tag', tag])
 
@@ -338,7 +346,7 @@ class Harness:
                                                 '--url', self.url, '--key-file',
                                                 os.path.join(self.dir, 'launcher.key'), '--config', config_path])
         self.workers = {}
-        for account in ('Main', 'Alt', 'Friend'):
+        for account in ('Main', 'Alt', 'Friend', 'NaAlt'):
             chars_path = os.path.join(self.dir, f'chars-{account}.json')
             with open(chars_path, 'w', encoding='utf-8') as f:
                 json.dump(CHARACTERS[account], f)
@@ -346,7 +354,7 @@ class Harness:
                                                                    ['--account', account, '--chars', '@' + chars_path]),
                                stdin=True)
             self.workers[account] = child
-            if account != 'Friend':
+            if account in ('Main', 'Alt'):
                 self.write_pid(account, child)
         self.distributor = self.spawn('distributor', self.distributor_args(), stdin=True)
         self.write_pid('Dist', self.distributor)
@@ -629,6 +637,63 @@ class Harness:
         self.check_stored_run(r, 'manual:', 'B', before)
         return r
 
+    def scenario_e(self):
+        r = Result('E', 'two regions: an EU and an NA distributor serve one run in two sections')
+        r.check(self.reset_workers(), 'workers reset to their initial counts')
+        settings = {**SETTINGS, 'included': SETTINGS['included'] + [NA_CID],
+                    'distributors': [
+                        {'cid': DISTRIBUTOR['cid'], 'name': f"{DISTRIBUTOR['name']}@{DISTRIBUTOR['world']}",
+                         'account': 'Dist'},
+                        {'cid': DISTRIBUTOR_NA['cid'], 'name': f"{DISTRIBUTOR_NA['name']}@{DISTRIBUTOR_NA['world']}",
+                         'account': 'DistNA'}],
+                    'travel': {'NA': ['OCE'], 'EU': ['OCE'], 'JP': ['OCE'], 'OCE': []},
+                    'meetingWorlds': {'NA': None, 'EU': None, 'OCE': 'Ravana', 'JP': None}}
+        status, body = self.post('/restock/settings/import', settings)
+        r.check(status == 200 and body.get('success'), 'settings with two distributors imported', f'{status} {body}')
+        na = self.spawn('distributor-na', self.distributor_args('distributor-na', DISTRIBUTOR_NA, 'distributorNA'),
+                        stdin=True)
+        r.need(na.log, r'AUTHENTICATED role=distributor account=DistNA', 'the NA distributor signed in', 60)
+        launched = LogFile(os.path.join(self.logs, 'distributor-launched.log'))
+        lmark, dmark = self.launcher.log.mark(), launched.mark()
+        alt_mark = self.workers['Alt'].log.mark()
+        before = self.last_run_id()
+        status, body = self.post('/restock/api/run', {'cids': [str(c) for c in SERVED_CIDS + (NA_CID,)]})
+        r.check(status == 200 and body.get('success'), 'Armada started the run', f'{status} {body}')
+        r.need(self.launcher.log, r'LAUNCH Dist: started pid', 'Armada launched the EU distributor for section 1',
+               60, lmark)
+        first = r.need(launched, r'START_RUN .*section=1/2 .*distributor=Dist Self@Moogle',
+                       'section 1 ran on the EU distributor', 90, dmark)
+        r.check(first is not None and str(NA_CID) not in first, 'section 1 did not include the NA alt', first)
+        r.need(launched, r'RUN_ENDED', 'section 1 ended', RUN_TIMEOUT, dmark)
+        second = r.need(na.log, r'START_RUN .*section=2/2 last=True .*distributor=Dist Na@Gilgamesh',
+                        'section 2 ran on the NA distributor', 60)
+        r.check(second is not None and re.search(rf'cids=\[{NA_CID}\]', second) is not None,
+                'section 2 served only the NA alt', second)
+        r.need(na.log, r'ACTION travel Ravana', 'the NA distributor went to the OCE meeting world for the supplier',
+               RUN_TIMEOUT)
+        r.need(self.workers['Alt'].log, r'ORDER meet .* world Ravana', 'the EU supplier met it on Ravana',
+               RUN_TIMEOUT, alt_mark)
+        r.need(na.log, r'ACTION travel Gilgamesh', 'the NA distributor served the NA alt on its home world',
+               RUN_TIMEOUT)
+        r.need(na.log, r'RUN_ENDED', 'section 2 ended', RUN_TIMEOUT)
+        run = self.check_stored_run(r, 'manual:', 'E', before)
+        if run is not None:
+            report = run['report']
+            outcomes = {o['cid']: o for o in report.get('outcomes', [])}
+            for cid in SERVED_CIDS + (NA_CID,):
+                o = outcomes.get(cid)
+                r.check(o is not None and o.get('skipReason') is None and o['tanksAfter'] >= TARGET_TANKS
+                        and o['kitsAfter'] >= TARGET_KITS, f'E: {cid} restocked to target', json.dumps(o))
+            sections = report.get('sections') or []
+            r.check([s.get('account') for s in sections] == ['Dist', 'DistNA'],
+                    'E: one combined report with both sections', json.dumps(sections))
+        r.need(self.launcher.log, r'CLOSE Dist: killed pid', 'Armada closed the EU distributor it launched', 90,
+               lmark)
+        r.need(self.launcher.log, r'RESTOCK_MODE off', 'restock mode ended', 60, lmark)
+        offs = self.launcher.log.find(r'RESTOCK_MODE off', lmark)
+        r.check(len(offs) == 1, 'restock mode ended once', f'{len(offs)} RESTOCK_MODE off lines')
+        return r
+
 
 def main():
     parser = argparse.ArgumentParser(description='Quartermaster end-to-end test')
@@ -654,7 +719,7 @@ def main():
         setup = h.setup_scenario()
         results.append(setup)
         if setup.status == 'PASS':
-            for scenario in (h.scenario_a, h.scenario_c, h.scenario_b, h.scenario_d):
+            for scenario in (h.scenario_a, h.scenario_c, h.scenario_b, h.scenario_d, h.scenario_e):
                 say(f'--- {scenario.__name__} ---')
                 try:
                     results.append(scenario())
