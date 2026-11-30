@@ -16,7 +16,7 @@ from app.routes.restock_ws import get_relay, get_restock_scheduler, get_runner
 from app.services.restock.relay import JobRejected, page_progress
 from app.services.restock import selection
 from app.services.restock.selection import character_rows, select_included, supply_check
-from app.services.restock.settings import settings_error
+from app.services.restock.settings import settings_error, with_regional_defaults
 from app.utils.csrf import csrf_required
 
 restock_bp = Blueprint('restock', __name__)
@@ -43,7 +43,7 @@ def _feature_enabled():
 DEFAULT_SETTINGS = {'targetTanks': 0, 'targetKits': 0, 'included': [], 'suppliers': [], 'overrides': {},
                     'meetingAetheryteId': 8, 'stepTimeoutMinutes': 5, 'gatherTimeoutMinutes': 20}
 RECENT_RUNS = 20
-SETTINGS_KEYS = (*DEFAULT_SETTINGS, 'distributorCid', 'distributorName')
+SETTINGS_KEYS = (*DEFAULT_SETTINGS, 'distributorCid', 'distributorName', 'distributors', 'travel', 'meetingWorlds')
 
 
 def _cid(value):
@@ -198,7 +198,20 @@ def _page_settings(settings):
     return {**settings, 'included': [str(c) for c in settings['included']],
             'suppliers': [str(c) for c in settings['suppliers']],
             'distributorCid': None if cid is None else str(cid),
-            'distributorName': settings.get('distributorName')}
+            'distributorName': settings.get('distributorName'),
+            'distributors': [{**d, 'cid': str(d['cid'])} for d in settings.get('distributors') or []]}
+
+
+def _distributor_accounts():
+    """The accounts that have a (non-revoked) distributor key: where a distributor character can run."""
+    from app.models.restock import RestockKey
+    return sorted({k.account for k in RestockKey.query.filter_by(role='distributor', revoked_at=None).all()})
+
+
+def _worlds_by_region():
+    from app.services.restock.settings import REGIONS
+    from app.services.submarine_data import get_worlds_for_region
+    return {r: sorted(get_worlds_for_region(r)) for r in REGIONS}
 
 
 def _stored_settings(page):
@@ -216,6 +229,17 @@ def _stored_settings(page):
         if cid is None:
             return None, 'distributorCid must be a character content id (as a string)'
         settings['distributorCid'] = cid
+    if settings.get('distributors') is not None:
+        listed = settings['distributors']
+        if not isinstance(listed, list) or not all(isinstance(d, dict) for d in listed):
+            return None, 'distributors must be a list'
+        converted = []
+        for d in listed:
+            cid = _cid(d.get('cid'))
+            if cid is None:
+                return None, 'each distributor needs a character content id (as a string)'
+            converted.append({'cid': cid, 'name': d.get('name'), 'account': d.get('account')})
+        settings['distributors'] = converted
     error = settings_error(settings)
     return (None, error) if error else (settings, None)
 
@@ -236,8 +260,10 @@ def api_settings():
     relay = get_relay()
     with relay.lock:
         rows, stored = _rows(relay)
-        settings = relay.settings.get() or DEFAULT_SETTINGS
-    return jsonify({'settings': _page_settings(settings), 'stored': stored, 'rows': [_page_row(r) for r in rows]})
+        settings = relay._regional_settings() or with_regional_defaults(DEFAULT_SETTINGS, None)
+        accounts = _distributor_accounts()
+    return jsonify({'settings': _page_settings(settings), 'stored': stored, 'rows': [_page_row(r) for r in rows],
+                    'distributorAccounts': accounts, 'worlds': _worlds_by_region()})
 
 
 @restock_bp.route('/api/settings', methods=['POST'])
@@ -255,9 +281,14 @@ def save_settings():
     relay = get_relay()
     with relay.lock:
         stored = relay.settings.get() or {}
-        for field in ('distributorCid', 'distributorName'):
+        for field in ('distributorCid', 'distributorName', 'distributors'):
             if settings.get(field) is None and field in stored:
                 settings[field] = stored[field]
+        listed = settings.get('distributors')
+        if listed is not None and settings.get('distributorCid') not in {d['cid'] for d in listed}:
+            # The page removed the old single distributor: it must not come back as the migrated entry.
+            settings.pop('distributorCid', None)
+            settings.pop('distributorName', None)
         relay.settings.put(settings, current_user.username)
         relay.push_settings()
         pushed = relay.connected_distributor()  # else it gets them when it authenticates
@@ -392,8 +423,9 @@ def revoke_key(key_id):
 @csrf_required
 def import_settings():
     """
-    Stores the restock settings exported from the AutoRestock plugin and pushes them to the distributor. The
-    distributor character (distributorCid / distributorName) is kept when the posted document lacks it.
+    Stores the restock settings exported from the AutoRestock plugin and pushes them to the distributors. The
+    distributor characters and the regional settings (travel table, meeting worlds) are kept when the posted
+    document lacks them.
     """
     settings = request.get_json(silent=True)
     error = settings_error(settings)
@@ -403,7 +435,7 @@ def import_settings():
     relay = get_relay()
     with relay.lock:
         stored = relay.settings.get() or {}
-        for field in ('distributorCid', 'distributorName'):
+        for field in ('distributorCid', 'distributorName', 'distributors', 'travel', 'meetingWorlds'):
             if field not in settings and field in stored:
                 settings[field] = stored[field]
         relay.settings.put(settings, current_user.username)

@@ -9,6 +9,7 @@
     const {esc, post, levelClass, fmtNumber, showMessage, RowFilter} = window.Restock;
     const AETHERYTES = ['8', '2', '9'];
     const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const REGIONS = ['NA', 'EU', 'OCE', 'JP'];
 
     function wholeNumber(value) {
         const text = String(value).trim();
@@ -24,6 +25,11 @@
             this.included = new Set();
             this.suppliers = new Set();
             this.overrides = {};    // cid -> {tanks, kits} (numbers or null)
+            this.distributors = []; // [{cid, name, account}] in run order
+            this.distributorAccounts = new Set();  // accounts with a distributor key
+            this.travel = {};       // region -> [regions it can travel to]
+            this.meetingWorlds = {}; // region -> world or null
+            this.worlds = {};       // region -> [world names]
             this.dirty = false;
             this.message = document.getElementById('settings-message');
             this.filter = new RowFilter({account: 'filter-account', region: 'filter-region', search: 'filter-search',
@@ -42,6 +48,9 @@
             }
             const table = document.getElementById('settings-rows');
             table.addEventListener('change', e => this.onTableChange(e));
+            document.getElementById('distributor-list').addEventListener('click', e => this.onDistributorClick(e));
+            document.getElementById('travel-matrix').addEventListener('change', e => this.onTravelChange(e));
+            document.getElementById('meeting-worlds').addEventListener('change', e => this.onMeetingWorldChange(e));
             document.getElementById('include-shown').addEventListener('click', () => this.setShown(true));
             document.getElementById('exclude-shown').addEventListener('click', () => this.setShown(false));
             document.getElementById('save-settings').addEventListener('click', () => this.save());
@@ -71,11 +80,95 @@
             document.getElementById('aetheryte-custom').classList.toggle('d-none', known);
             document.getElementById('step-timeout').value = s.stepTimeoutMinutes;
             document.getElementById('gather-timeout').value = s.gatherTimeoutMinutes;
-            document.getElementById('distributor-name').textContent = s.distributorName || 'Not chosen yet';
+            this.distributors = (s.distributors || []).map(d => ({...d}));
+            this.distributorAccounts = new Set(data.distributorAccounts || []);
+            this.travel = JSON.parse(JSON.stringify(s.travel || {}));
+            this.meetingWorlds = {...(s.meetingWorlds || {})};
+            this.worlds = data.worlds || {};
+            this.renderDistributors();
+            this.renderTravel();
             this.filter.setOptions(this.rows);
             this.dirty = false;
             this.renderDirty();
             this.renderRows();
+        }
+
+        static regionOf(world, worlds) {
+            return REGIONS.find(r => (worlds[r] || []).includes(world)) || '?';
+        }
+
+        renderDistributors() {
+            const list = document.getElementById('distributor-list');
+            if (this.distributors.length === 0) {
+                list.innerHTML = '<li class="list-group-item text-muted">None yet: runs use whoever is logged in on ' +
+                    'the distributor\'s client</li>';
+                return;
+            }
+            list.innerHTML = this.distributors.map((d, i) => {
+                const world = d.name.split('@').pop();
+                const noKey = !this.distributorAccounts.has(d.account);
+                return `<li class="list-group-item d-flex align-items-center gap-2 px-0">
+                    <span class="badge bg-secondary">${SettingsPage.regionOf(world, this.worlds)}</span>
+                    <span class="flex-grow-1">${esc(d.name)} <span class="text-muted small">${esc(d.account)}</span>
+                        ${noKey ? '<span class="badge bg-warning text-dark" title="Create a distributor key for this account">no key</span>' : ''}</span>
+                    <span class="btn-group btn-group-sm">
+                        <button class="btn btn-outline-secondary" data-move="${i}" data-dir="-1" ${i === 0 ? 'disabled' : ''} title="Earlier"><i class="bi bi-arrow-up"></i></button>
+                        <button class="btn btn-outline-secondary" data-move="${i}" data-dir="1" ${i === this.distributors.length - 1 ? 'disabled' : ''} title="Later"><i class="bi bi-arrow-down"></i></button>
+                        <button class="btn btn-outline-danger" data-remove="${i}" title="Remove"><i class="bi bi-x-lg"></i></button>
+                    </span></li>`;
+            }).join('');
+        }
+
+        onDistributorClick(e) {
+            const move = e.target.closest('[data-move]');
+            const remove = e.target.closest('[data-remove]');
+            if (move) {
+                const i = parseInt(move.dataset.move, 10);
+                const j = i + parseInt(move.dataset.dir, 10);
+                [this.distributors[i], this.distributors[j]] = [this.distributors[j], this.distributors[i]];
+            } else if (remove) {
+                this.distributors.splice(parseInt(remove.dataset.remove, 10), 1);
+            } else {
+                return;
+            }
+            this.markDirty();
+            this.renderDistributors();
+            this.renderRows();
+        }
+
+        renderTravel() {
+            const matrix = document.getElementById('travel-matrix');
+            matrix.querySelector('thead tr').innerHTML = '<th class="text-start small">From ↓ can reach →</th>' +
+                REGIONS.map(r => `<th>${r}</th>`).join('');
+            matrix.querySelector('tbody').innerHTML = REGIONS.map(from => `<tr><th class="text-start">${from}</th>` +
+                REGIONS.map(to => from === to
+                    ? '<td><input class="form-check-input" type="checkbox" checked disabled></td>'
+                    : `<td><input class="form-check-input" type="checkbox" data-from="${from}" data-to="${to}"
+                        ${(this.travel[from] || []).includes(to) ? 'checked' : ''}></td>`).join('') + '</tr>').join('');
+            document.getElementById('meeting-worlds').innerHTML = REGIONS.map(r => `
+                <div class="input-group input-group-sm mb-1">
+                    <span class="input-group-text" style="width: 9rem">Meet in ${r} on</span>
+                    <select class="form-select" data-meeting="${r}">
+                        <option value="">— not used —</option>
+                        ${(this.worlds[r] || []).map(w => `<option value="${esc(w)}" ${this.meetingWorlds[r] === w ? 'selected' : ''}>${esc(w)}</option>`).join('')}
+                    </select>
+                </div>`).join('');
+        }
+
+        onTravelChange(e) {
+            const {from, to} = e.target.dataset;
+            if (!from) return;
+            const list = new Set(this.travel[from] || []);
+            if (e.target.checked) list.add(to); else list.delete(to);
+            this.travel[from] = REGIONS.filter(r => list.has(r));
+            this.markDirty();
+        }
+
+        onMeetingWorldChange(e) {
+            const region = e.target.dataset.meeting;
+            if (!region) return;
+            this.meetingWorlds[region] = e.target.value || null;
+            this.markDirty();
         }
 
         markDirty() {
@@ -114,7 +207,7 @@
         renderRows() {
             const body = document.getElementById('settings-rows');
             if (this.rows.length === 0) {
-                body.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-4">No characters reported yet. ' +
+                body.innerHTML = '<tr><td colspan="9" class="text-center text-muted py-4">No characters reported yet. ' +
                     'Workers report their characters when they connect.</td></tr>';
                 return;
             }
@@ -139,17 +232,28 @@
                 <td class="text-center"><input class="form-check-input" type="checkbox" data-cid="${esc(r.cid)}"
                     data-flag="supplier" ${this.suppliers.has(r.cid) ? 'checked' : ''}
                     ${r.external ? 'disabled title="Friend accounts are never suppliers"' : ''}></td>
+                <td class="text-center"><input class="form-check-input" type="checkbox" data-cid="${esc(r.cid)}"
+                    data-flag="distributor" ${this.distributors.some(d => d.cid === r.cid) ? 'checked' : ''}
+                    ${this.distributorAccounts.has(r.account) ? ''
+                        : 'disabled title="Only characters on an account with a distributor key"'}></td>
                 <td>${override(r, 'tanks', this.globalTarget('tanks'))}</td>
                 <td>${override(r, 'kits', this.globalTarget('kits'))}</td>
             </tr>`).join('') ||
-                '<tr><td colspan="8" class="text-center text-muted py-4">No characters match the filters.</td></tr>';
+                '<tr><td colspan="9" class="text-center text-muted py-4">No characters match the filters.</td></tr>';
         }
 
         onTableChange(e) {
             const el = e.target;
             const cid = el.dataset.cid;
             if (cid === undefined) return;
-            if (el.dataset.flag) {
+            if (el.dataset.flag === 'distributor') {
+                const row = this.rows.find(r => r.cid === cid);
+                this.distributors = this.distributors.filter(d => d.cid !== cid);
+                if (el.checked && row) {
+                    this.distributors.push({cid, name: `${row.name}@${row.homeWorld}`, account: row.account});
+                }
+                this.renderDistributors();
+            } else if (el.dataset.flag) {
                 const set = el.dataset.flag === 'included' ? this.included : this.suppliers;
                 if (el.checked) set.add(cid); else set.delete(cid);
             } else if (el.dataset.override) {
@@ -196,6 +300,9 @@
                     ? number('aetheryte-custom', 'The aetheryte id', 1) : parseInt(aetheryte, 10),
                 stepTimeoutMinutes: number('step-timeout', 'Step timeout', 1),
                 gatherTimeoutMinutes: number('gather-timeout', 'Gather timeout', 1),
+                distributors: this.distributors,
+                travel: this.travel,
+                meetingWorlds: this.meetingWorlds,
             };
         }
 
@@ -216,8 +323,8 @@
             const data = await post('/restock/api/settings', doc);
             button.disabled = false;
             if (data.success) {
-                showMessage(this.message, data.pushed ? 'Saved and sent to the distributor'
-                    : 'Saved; sent when the distributor connects', 'success');
+                showMessage(this.message, data.pushed ? 'Saved and sent to the distributors'
+                    : 'Saved; sent when a distributor connects', 'success');
                 await this.load();
             } else {
                 showMessage(this.message, data.message || 'Could not save', 'danger');

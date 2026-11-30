@@ -64,11 +64,27 @@
                 </div>
             </div>
         </div>
-        <div class="card">
-            <div class="card-header"><h5 class="mb-0"><i class="bi bi-truck"></i> Distributor character</h5></div>
+        <div class="card mb-3">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-truck"></i> Distributors</h5></div>
             <div class="card-body">
-                <div class="fs-5" id="distributor-name">—</div>
-                <small class="text-muted">Read-only here: set it from the distributor's client.</small>
+                <ul class="list-group list-group-flush mb-2" id="distributor-list">
+                    <li class="list-group-item text-muted">None yet</li>
+                </ul>
+                <small class="text-muted d-block">A run serves each character from the distributor that meets it
+                    most easily, one distributor after another, in this order. Add one with "Use this character as
+                    the distributor" in its client, or tick it in the table (accounts with a distributor key).</small>
+            </div>
+        </div>
+        <div class="card">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-globe2"></i> Travel between regions</h5></div>
+            <div class="card-body">
+                <table class="table table-dark table-sm text-center mb-2" id="travel-matrix">
+                    <thead><tr><th class="text-start small">From ↓ can reach →</th></tr></thead>
+                    <tbody></tbody>
+                </table>
+                <div class="small text-muted mb-2">Two characters whose regions can't reach each other meet on a
+                    region's meeting world that both can reach (none set: never there).</div>
+                <div id="meeting-worlds"></div>
             </div>
         </div>
     </div>
@@ -123,12 +139,13 @@
                             <th class="text-end">Kits</th>
                             <th class="text-center">Included</th>
                             <th class="text-center">Supplier</th>
+                            <th class="text-center">Distributor</th>
                             <th>Tank target</th>
                             <th>Kit target</th>
                         </tr>
                         </thead>
                         <tbody id="settings-rows">
-                        <tr><td colspan="8" class="text-center text-muted py-4">Loading…</td></tr>
+                        <tr><td colspan="9" class="text-center text-muted py-4">Loading…</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -141,7 +158,7 @@
 
 <div class="card restock-save-bar">
     <div class="card-body py-2 d-flex align-items-center gap-3">
-        <button class="btn btn-primary" id="save-settings"><i class="bi bi-save"></i> Save and send to distributor</button>
+        <button class="btn btn-primary" id="save-settings"><i class="bi bi-save"></i> Save and send to the distributors</button>
         <span class="small text-muted" id="dirty-note"></span>
         <div class="alert d-none mb-0 py-1 ms-auto" id="settings-message"></div>
     </div>

@@ -258,8 +258,51 @@ def test_settings_api_round_trip_and_push(admin, stocked, monkeypatch):
 
     data = admin.get('/restock/api/settings').get_json()
     assert data['stored'] is True
-    assert data['settings'] == {**PAGE_SETTINGS, 'distributorCid': str(BIG), 'distributorName': 'Big@Cerberus'}
+    # With the regional fields filled in: the stored distributor is the only one, today's travel table.
+    assert data['settings'] == {**PAGE_SETTINGS, 'distributorCid': str(BIG), 'distributorName': 'Big@Cerberus',
+                                'distributors': [{'cid': str(BIG), 'name': 'Big@Cerberus', 'account': 'ThePahlos'}],
+                                'travel': {'NA': ['OCE'], 'EU': ['OCE'], 'JP': ['OCE'], 'OCE': []},
+                                'meetingWorlds': {'NA': None, 'EU': None, 'OCE': None, 'JP': None}}
     assert {r['cid'] for r in data['rows']} == {'1', str(BIG), '5', '7'}
+    assert data['distributorAccounts'] == ['ThePahlos']
+    assert 'Ravana' in data['worlds']['OCE'] and 'Moogle' in data['worlds']['EU']
+
+
+def test_save_settings_regional_round_trip(admin, stocked):
+    from app.services.restock.stores import SettingsStore
+    page = {**PAGE_SETTINGS,
+            'distributors': [{'cid': str(BIG), 'name': 'Big@Cerberus', 'account': 'ThePahlos'},
+                             {'cid': '9', 'name': 'Na@Gilgamesh', 'account': 'Other'}],
+            'travel': {'NA': ['OCE', 'EU'], 'EU': ['OCE', 'NA'], 'JP': ['OCE'], 'OCE': []},
+            'meetingWorlds': {'NA': None, 'EU': None, 'OCE': 'Ravana', 'JP': None}}
+    response = _post(admin, '/restock/api/settings', page, _token(admin, '/restock/settings'))
+    assert response.get_json()['success'] is True
+    stored = SettingsStore().get()
+    assert stored['distributors'][0] == {'cid': BIG, 'name': 'Big@Cerberus', 'account': 'ThePahlos'}
+    assert stored['travel']['NA'] == ['OCE', 'EU'] and stored['meetingWorlds']['OCE'] == 'Ravana'
+    data = admin.get('/restock/api/settings').get_json()
+    assert [d['cid'] for d in data['settings']['distributors']] == [str(BIG), '9']
+
+
+def test_save_settings_removing_legacy_distributor_sticks(admin, stocked):
+    from app.services.restock.stores import SettingsStore
+    stocked.settings.put({**SETTINGS, 'distributorCid': BIG, 'distributorName': 'Big@Cerberus'}, 'admin')
+    response = _post(admin, '/restock/api/settings', {**PAGE_SETTINGS, 'distributors': []},
+                     _token(admin, '/restock/settings'))
+    assert response.get_json()['success'] is True
+    assert 'distributorCid' not in SettingsStore().get()
+    assert admin.get('/restock/api/settings').get_json()['settings']['distributors'] == []
+
+
+@pytest.mark.parametrize('bad', [
+    {'meetingWorlds': {'OCE': 'Moogle'}},
+    {'travel': {'MARS': []}},
+    {'distributors': [{'cid': 9, 'name': 'A@B', 'account': 'x'}]},   # cids must be strings
+    {'distributors': [{'cid': '9', 'name': 'A', 'account': 'x'}]},   # "Name@World"
+])
+def test_save_rejects_bad_regional_settings(admin, stocked, bad):
+    response = _post(admin, '/restock/api/settings', {**PAGE_SETTINGS, **bad}, _token(admin, '/restock/settings'))
+    assert response.status_code == 400
 
 
 @pytest.mark.parametrize('bad', [

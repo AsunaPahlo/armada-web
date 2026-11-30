@@ -282,6 +282,22 @@
                 : `<i class="bi bi-activity"></i> Last ${kind.toLowerCase()} ` + (p.stoppedReason
                     ? '<span class="badge bg-warning text-dark">stopped</span>'
                     : '<span class="badge bg-success">finished</span>');
+            // A run with several distributors runs in sections, one distributor after another.
+            const sections = p.sections || [];
+            if (sections.length > 1) {
+                const current = sections[p.section ?? 0] || {};
+                const stateBadge = {pending: 'bg-secondary', launching: 'bg-info text-dark', running: 'bg-info text-dark',
+                                    done: 'bg-success'};
+                if (!p.ended) {
+                    document.getElementById('progress-strip-title').innerHTML +=
+                        ` <span class="small text-muted">· Section ${(p.section ?? 0) + 1} of ${sections.length}: ` +
+                        `${esc(current.name || current.account || '?')}</span>`;
+                }
+                document.getElementById('progress-title').innerHTML += '<div class="small mt-1">' +
+                    sections.map((sec, i) => `<span class="badge ${sec.stoppedReason ? 'bg-warning text-dark' : stateBadge[sec.state] || 'bg-secondary'} me-1"
+                        title="${esc(sec.stoppedReason || sec.state)}">${i + 1}. ${esc(sec.name || sec.account || '?')} (${sec.cids})</span>`).join('') +
+                    '</div>';
+            }
             const counts = rows.length
                 ? `<strong>${served} of ${plan.length}</strong> done · ` +
                   `<span class="${skipped ? 'text-warning' : 'text-muted'}">${skipped} skipped</span>`
