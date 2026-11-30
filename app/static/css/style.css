@@ -390,6 +390,14 @@ tr.fc-detail-row:hover > td {
     background: rgba(0, 0, 0, 0.4) !important;
 }
 
+/* Dialogs sit over the page: they need a solid background, not .bg-dark's translucent one. */
+.modal-content,
+.modal-content.bg-dark {
+    background: var(--ffxiv-bg-dark) !important;
+    border: 1px solid var(--ffxiv-border);
+    color: var(--ffxiv-text);
+}
+
 /* Buttons */
 .btn-primary {
     background: var(--ffxiv-accent);
