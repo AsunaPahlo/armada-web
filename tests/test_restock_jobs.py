@@ -27,8 +27,9 @@ def launcher_kinds(io):
 def test_request_run_selects_included_on_non_external_accounts_only(wired, io):
     msg(wired, 'd1', 'armada', {'type': 'request_run'})
     [start] = io.bodies('d1', 'start_run')
+    # A single distributor: one section, the stored settings as stored.
     assert start == {'type': 'start_run', 'selection': {'cids': [1, 2, 3]}, 'settings': SETTINGS,
-                     'reason': 'ingame'}
+                     'reason': 'ingame', 'section': {'index': 0, 'count': 1, 'last': True, 'nextOnSameClient': False}}
     assert wired.job.accounts == {'ThePahlos', 'Other'}
     assert wired.job.kind == 'run'
 

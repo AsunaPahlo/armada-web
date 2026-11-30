@@ -17,7 +17,8 @@ def stored(relay):
 def test_settings_sent_to_distributor_after_snapshot(stored, io, keys):
     connect(stored, 'd1', keys['dist'])
     kinds = [b['type'] for b in io.bodies('d1')]
-    assert kinds == ['accounts_snapshot', 'settings']
+    # The distributor's client is also its account's worker: it is told whether a distributor is online.
+    assert kinds == ['accounts_snapshot', 'settings', 'distributor_presence']
     assert io.bodies('d1', 'settings') == [{'type': 'settings', 'settings': SETTINGS}]
 
 
@@ -32,7 +33,8 @@ def test_distributor_character_stored_and_pushed(stored, io, keys):
     io.clear()
     msg(stored, 'd1', 'armada', {'type': 'distributor_character', 'cid': 77, 'name': 'Dist Ributor',
                                  'world': 'Alpha'})
-    expected = {**SETTINGS, 'distributorCid': 77, 'distributorName': 'Dist Ributor@Alpha'}
+    expected = {**SETTINGS, 'distributorCid': 77, 'distributorName': 'Dist Ributor@Alpha',
+                'distributors': [{'cid': 77, 'name': 'Dist Ributor@Alpha', 'account': 'Main'}]}
     assert stored.settings.get() == expected
     assert io.bodies('d1', 'settings') == [{'type': 'settings', 'settings': expected}]
 

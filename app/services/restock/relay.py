@@ -26,6 +26,8 @@ HEARTBEAT_INTERVAL = 60.0
 JOB_TIMEOUT = 6 * 3600.0
 FORWARDED_LAUNCHER_KINDS = ('launch', 'close', 'status', 'accounts')
 PROGRESS_LOG_LINES = 500
+NOT_REACHED = 'not reached'
+NO_DISTRIBUTOR = 'no distributor can meet this character'
 
 
 @dataclass
@@ -53,6 +55,18 @@ class Job:
     selection: set = field(default_factory=set)   # character content ids (run)
     accounts: set = field(default_factory=set)    # accounts being restocked / refreshed
     suppliers: set = field(default_factory=set)   # supplier accounts (run)
+    distributor_sid: str | None = None            # the distributor connection doing the job (its current section)
+    # A run is a series of sections, one per distributor character, run one after another: each
+    # {'distributor': {cid, name, account} or None, 'cids': [...], 'state': 'pending'|'launching'|'running'|'done',
+    #  'stoppedReason': str or None}. A refresh has none.
+    sections: list = field(default_factory=list)
+    section: int = -1                             # the index of the section starting or running
+    settings: dict = field(default_factory=dict)  # the regional settings the run started with
+    outcomes: list = field(default_factory=list)  # every section's outcomes so far, plus Armada's own skips
+    estimates: list | None = None                 # supplierStock, lowered by what suppliers gave in earlier sections
+    suppliers_gave: dict = field(default_factory=dict)  # cid -> [tanks, kits] over the whole run
+    aborting: bool = False                        # abort asked: no further section starts
+    characters: dict = field(default_factory=dict)  # cid -> stored character (for Armada's own outcomes)
     reason: str = ''
     started_at: float = 0.0                       # relay clock (monotonic)
     started_utc: datetime = field(default_factory=datetime.utcnow)
@@ -134,7 +148,7 @@ class RestockRelay:
         self._conns = {}          # sid -> Connection
         self._by_key = {}         # key_id -> sid
         self._workers = {}        # account -> sid
-        self._distributor = None  # sid
+        self._distributors = {}   # account -> sid (a distributor's connection is also its account's worker)
         self._launcher = None     # sid
         self.job = None
         self.pending = {}         # message id -> (distributor sid, target account or 'launcher')
@@ -149,6 +163,10 @@ class RestockRelay:
         # Called (in an app context) when a run starts: supplier_stock()'s {cid: {fcId, fcCredits,
         # kitsWithRetainers}}, from which start_run carries each supplier's estimated stock. None: send none.
         self.supplier_stock = None
+        # Set by the runner: called (job, section index, account) when a run section's distributor client is not
+        # connected; it launches the client and then calls start_section or skip_section. None: such a section is
+        # skipped.
+        self.section_client_needed = None
         self._last_heartbeat = 0.0
         self._restock_end_held = False
         self.lock = threading.RLock()  # held around every call into the relay (Socket.IO handlers, tick, runner)
@@ -201,16 +219,24 @@ class RestockRelay:
                 for c in self._conns.values() if c.authed]
 
     def connected_distributor(self):
-        return self._distributor is not None
+        """Whether any distributor is connected."""
+        return bool(self._distributors)
+
+    def distributor_connected(self, account):
+        return account in self._distributors
 
     def launcher_connected(self):
         return self._launcher is not None
 
     def distributor_account(self):
-        """The launcher nickname of the distributor's client: the live distributor's key, else the newest
-        non-revoked distributor key. None when there is none."""
-        if self._distributor is not None:
-            return self._conns[self._distributor].account
+        """The launcher nickname of the (first) distributor's client: the first distributor in the settings' list,
+        else a live distributor's key, else the newest non-revoked distributor key. None when there is none."""
+        listed = [d.get('account') for d in ((self.settings.get() or {}).get('distributors') or [])
+                  if isinstance(d, dict) and d.get('account')]
+        if listed:
+            return listed[0]
+        if self._distributors:
+            return next(iter(self._distributors))
         key = (RestockKey.query.filter_by(role='distributor', revoked_at=None)
                .order_by(RestockKey.created_at.desc(), RestockKey.id.desc()).first())
         return key.account if key else None
@@ -266,23 +292,25 @@ class RestockRelay:
 
         if key.role == 'worker':
             self._workers[key.account] = sid
-            self._send(sid, key.account, {'type': 'distributor_presence', 'online': self._distributor is not None})
-            self._to_distributor({'type': 'presence', 'account': key.account, 'online': True})
+            self._send(sid, key.account, {'type': 'distributor_presence', 'online': self.connected_distributor()})
+            self._to_distributors({'type': 'presence', 'account': key.account, 'online': True})
         elif key.role == 'distributor':
-            self._distributor = sid
+            # The distributor's client is also the worker for its own account.
+            self._distributors[key.account] = sid
+            self._workers[key.account] = sid
             self._send(sid, 'distributor', {'type': 'accounts_snapshot', 'accounts': self._snapshot()})
-            self.push_settings()
+            self.push_settings(sid)
+            self._to_distributors({'type': 'presence', 'account': key.account, 'online': True}, but=sid)
             self._to_workers({'type': 'distributor_presence', 'online': True})
         elif key.role == 'launcher':
             self._launcher = sid
             self._on_launcher_connected()
 
     def _conflict(self, key):
-        if key.role == 'distributor' and self._distributor is not None:
-            return 'Another distributor is connected'
         if key.role == 'launcher' and self._launcher is not None:
             return 'Another launcher is connected'
-        if key.role == 'worker' and key.account in self._workers:
+        if key.role in ('worker', 'distributor') and (key.account in self._workers
+                                                       or key.account in self._distributors):
             return f'Another client for account {key.account} is connected'
         return None
 
@@ -296,14 +324,15 @@ class RestockRelay:
             return
         if self._by_key.get(conn.key_id) == sid:
             del self._by_key[conn.key_id]
-        if conn.role == 'worker' and self._workers.get(conn.account) == sid:
+        if conn.role in ('worker', 'distributor') and self._workers.get(conn.account) == sid:
             del self._workers[conn.account]
             self._fail_pending(conn.account, f'Worker {conn.account} disconnected', conn.account)
-            self._to_distributor({'type': 'presence', 'account': conn.account, 'online': False})
-        elif conn.role == 'distributor' and self._distributor == sid:
-            self._distributor = None
-            self._on_distributor_lost()
-            self._to_workers({'type': 'distributor_presence', 'online': False})
+            self._to_distributors({'type': 'presence', 'account': conn.account, 'online': False})
+        if conn.role == 'distributor' and self._distributors.get(conn.account) == sid:
+            del self._distributors[conn.account]
+            self._on_distributor_lost(sid)
+            if not self._distributors:
+                self._to_workers({'type': 'distributor_presence', 'online': False})
         elif conn.role == 'launcher' and self._launcher == sid:
             self._launcher = None
             self._fail_pending('launcher', 'Launcher disconnected', 'launcher')
@@ -340,8 +369,8 @@ class RestockRelay:
         include_external (the owner ticked them for this manual run); their cids are dropped otherwise.
         JobRejected when it cannot start.
         """
-        self._check_can_start()
-        settings = self.settings.get()
+        self._check_can_start(run=True)
+        settings = self._regional_settings()
         if settings is None:
             raise JobRejected('No restock settings stored')
         stored = self.accounts.all()
@@ -352,14 +381,225 @@ class RestockRelay:
         accounts = {n for n in allowed if any(c['cid'] in cids for c in stored[n])}
         suppliers = {n for n, chars in stored.items()
                      if n not in external and any(c['cid'] in supplier_cids for c in chars)}
+        characters = {c['cid']: {**c, 'account': n} for n, chars in stored.items() for c in chars}
+        sections, unreachable = self._plan_sections(settings, cids, characters)
         job = self._start(Job(id=uuid.uuid4().hex, kind='run', selection=cids, accounts=accounts,
-                              suppliers=suppliers, reason=reason, started_at=self._clock()))
-        start = {'type': 'start_run', 'selection': {'cids': sorted(cids)}, 'settings': settings, 'reason': reason}
-        estimates = self._supplier_estimates(stored, external, supplier_cids)
-        if estimates is not None:
-            start['supplierStock'] = estimates
-        self._to_distributor(start)
+                              suppliers=suppliers, reason=reason, started_at=self._clock(), sections=sections,
+                              settings=settings, characters=characters,
+                              estimates=self._supplier_estimates(stored, external, supplier_cids)))
+        self.progress['sections'] = [self._page_section(sec) for sec in sections]
+        self.progress['section'] = None
+        for cid in unreachable:
+            self._record_own_outcome(job, cid, NO_DISTRIBUTOR)
+        self._advance(job)
         return job
+
+    def first_section_account(self, cids, include_external=frozenset()):
+        """The account whose client a run of these cids would start on (its first section); None when unknown."""
+        settings = self._regional_settings()
+        if settings is None:
+            return self.distributor_account()
+        stored = self.accounts.all()
+        external = self._external_accounts()
+        allowed = {n for n in stored if n not in external or n in include_external}
+        chosen = {c['cid'] for n in allowed for c in stored[n] if c['cid'] in set(cids)}
+        characters = {c['cid']: {**c, 'account': n} for n, chars in stored.items() for c in chars}
+        sections, _ = self._plan_sections(settings, chosen, characters)
+        return self._section_account(sections[0]) if sections else self.distributor_account()
+
+    def _plan_sections(self, settings, cids, characters):
+        """
+        (sections, unreachable cids). With two or more distributor characters each alt goes to the distributor that
+        meets it most easily (regions.assign_sections); Armada skips alts none can meet. With one (or none: the
+        distributor runs as whoever is logged in) the run is a single section with every alt, planned by the plugin
+        exactly as before.
+        """
+        listed = settings.get('distributors') or []
+        if len(listed) < 2:
+            distributor = listed[0] if listed else None
+            return [self._section(distributor, sorted(cids))], []
+        from app.services.restock.regions import assign_sections
+        homes = {cid: characters[cid]['homeWorld'] for cid in cids}
+        accounts = {cid: characters[cid]['account'] for cid in cids}
+        assigned, unreachable = assign_sections(listed, homes, accounts, settings.get('travel') or {},
+                                                settings.get('meetingWorlds') or {})
+        return [self._section(a['distributor'], a['cids']) for a in assigned], unreachable
+
+    @staticmethod
+    def _section(distributor, cids):
+        return {'distributor': distributor, 'cids': list(cids), 'state': 'pending', 'stoppedReason': None}
+
+    @staticmethod
+    def _page_section(sec):
+        d = sec['distributor']
+        return {'name': d['name'] if d else None, 'account': d['account'] if d else None,
+                'cids': len(sec['cids']), 'state': sec['state'], 'stoppedReason': sec['stoppedReason']}
+
+    def _section_account(self, sec):
+        """The account whose client runs the section: its distributor's, or (no distributor named) any connected."""
+        if sec['distributor'] is not None:
+            return sec['distributor']['account']
+        return next(iter(self._distributors), None) or self.distributor_account()
+
+    def _advance(self, job):
+        """Starts the run's next section, or ends the run with the combined report after the last one."""
+        if self.job is not job:
+            return
+        job.distributor_sid = None
+        self.pending.clear()
+        index = job.section + 1
+        if job.aborting:
+            for sec in job.sections[index:]:
+                self._skip_cids(job, sec, NOT_REACHED, 'aborted')
+            index = len(job.sections)
+        if index >= len(job.sections):
+            self._finish_run(job)
+            return
+        job.section = index
+        sec = job.sections[index]
+        self.progress['section'] = index
+        account = self._section_account(sec)
+        if index > 0:
+            self._launcher_command('restock_begin')  # harmless when it is on; a section may have ended it
+        if account is not None and account in self._distributors:
+            self._send_section(job, index)
+        elif self.section_client_needed is not None and self._launcher is not None and account is not None:
+            sec['state'] = 'launching'
+            self._section_changed(job, index)
+            self._call([self.section_client_needed], job, index, account)
+        else:
+            self.skip_section(job.id, index, 'distributor client not connected')
+
+    def _send_section(self, job, index):
+        sec = job.sections[index]
+        account = self._section_account(sec)
+        sid = self._distributors[account]
+        job.distributor_sid = sid
+        sec['state'] = 'running'
+        self._section_changed(job, index)
+        # One section is today's single-distributor run: the stored settings exactly as stored. Several: with the
+        # regional fields filled in, which the sections were assigned with.
+        settings = dict(job.settings if len(job.sections) > 1 else (self.settings.get() or job.settings))
+        if sec['distributor'] is not None:
+            settings['distributorCid'] = sec['distributor']['cid']
+            settings['distributorName'] = sec['distributor']['name']
+        later = job.sections[index + 1] if index + 1 < len(job.sections) else None
+        start = {'type': 'start_run', 'selection': {'cids': sorted(sec['cids'])}, 'settings': settings,
+                 'reason': job.reason,
+                 'section': {'index': index, 'count': len(job.sections), 'last': later is None,
+                             'nextOnSameClient': later is not None and self._section_account(later) == account}}
+        if job.estimates is not None:
+            start['supplierStock'] = job.estimates
+        name = sec['distributor']['name'] if sec['distributor'] else 'the logged-in character'
+        logger.info(f"Run {job.id}: section {index + 1}/{len(job.sections)} on {account} as {name}, "
+                    f"{len(sec['cids'])} character(s)")
+        self._send(sid, 'distributor', start)
+
+    def start_section(self, job_id, index):
+        """The runner launched the section's client and it connected: starts the section. False when stale."""
+        job = self.job
+        if job is None or job.id != job_id or job.section != index or job.sections[index]['state'] != 'launching':
+            return False
+        if job.aborting:
+            self._skip_cids(job, job.sections[index], NOT_REACHED, 'aborted')
+            self._advance(job)
+            return False
+        if self._section_account(job.sections[index]) not in self._distributors:
+            self.skip_section(job_id, index, 'distributor client not connected')
+            return False
+        self._send_section(job, index)
+        return True
+
+    def skip_section(self, job_id, index, reason):
+        """Records the section's characters as skipped with `reason` and moves on. False when stale."""
+        job = self.job
+        if job is None or job.id != job_id or job.section != index or job.sections[index]['state'] == 'done':
+            return False
+        logger.info(f"Run {job.id}: section {index + 1}/{len(job.sections)} skipped: {reason}")
+        self._skip_cids(job, job.sections[index], reason, reason)
+        self._advance(job)
+        return True
+
+    def _skip_cids(self, job, sec, reason, stopped):
+        reported = {o.get('cid') for o in job.outcomes}
+        for cid in sec['cids']:
+            if cid not in reported:
+                self._record_own_outcome(job, cid, reason)
+        sec['state'] = 'done'
+        sec['stoppedReason'] = sec['stoppedReason'] or stopped
+        self._section_changed(job, job.sections.index(sec))
+
+    def _record_own_outcome(self, job, cid, reason):
+        """An outcome Armada records itself (a character no section served): counts unchanged."""
+        c = job.characters.get(cid) or {}
+        tanks, kits = c.get('ceruleum', 0), c.get('repairKits', 0)
+        outcome = {'cid': cid, 'nameWorld': f"{c.get('name', '?')}@{c.get('homeWorld', '?')}",
+                   'tanksBefore': tanks, 'kitsBefore': kits, 'tanksAfter': tanks, 'kitsAfter': kits,
+                   'skipReason': reason}
+        job.outcomes.append(outcome)
+        if self.progress is not None and self.progress['jobId'] == job.id:
+            self.progress['outcomes'][cid] = outcome
+            self._progress_changed()
+
+    def _section_changed(self, job, index):
+        if self.progress is not None and self.progress['jobId'] == job.id:
+            self.progress['sections'][index] = self._page_section(job.sections[index])
+            self._progress_changed()
+
+    def _section_report(self, job, report, reason_text=''):
+        """The running section ended (its report, or reason_text when it ended without one)."""
+        if len(job.sections) == 1:
+            # A single-distributor run ends exactly as before: on the plugin's own report.
+            if reason_text:
+                self._end_job(reason_text=reason_text)
+            else:
+                self.last_report = {'kind': 'run', 'report': report, 'reason': job.reason,
+                                    'ended_at': self._clock()}
+                self._end_job(kind='run', report=report)
+            return
+        sec = job.sections[job.section]
+        if isinstance(report, dict):
+            outcomes = report.get('outcomes')
+            for o in outcomes if isinstance(outcomes, list) else []:
+                if _valid_outcome(o):
+                    job.outcomes.append(o)
+            stopped = report.get('stoppedReason')
+            sec['stoppedReason'] = stopped if isinstance(stopped, str) and stopped else None
+            self._took_from_suppliers(job, report.get('suppliersGave'))
+        else:
+            sec['stoppedReason'] = reason_text or 'the report was invalid'
+        if sec['stoppedReason'] == 'aborted':
+            job.aborting = True
+        self._skip_cids(job, sec, NOT_REACHED, sec['stoppedReason'])
+        self._advance(job)
+
+    @staticmethod
+    def _took_from_suppliers(job, gave):
+        if not isinstance(gave, list):
+            return
+        for g in gave:
+            if not (isinstance(g, dict) and _is_int(g.get('cid'), 0, 2 ** 64 - 1)
+                    and _is_int(g.get('tanks'), 0, 2 ** 31 - 1) and _is_int(g.get('kits'), 0, 2 ** 31 - 1)):
+                continue
+            total = job.suppliers_gave.setdefault(g['cid'], [0, 0])
+            total[0] += g['tanks']
+            total[1] += g['kits']
+            for e in job.estimates or []:
+                if e.get('cid') == g['cid']:
+                    e['tanks'] = max(0, e.get('tanks', 0) - g['tanks'])
+                    e['kits'] = max(0, e.get('kits', 0) - g['kits'])
+
+    def _finish_run(self, job):
+        reasons = [sec['stoppedReason'] for sec in job.sections if sec['stoppedReason']]
+        report = {'outcomes': job.outcomes,
+                  'stoppedReason': 'aborted' if job.aborting else (reasons[-1] if reasons else None),
+                  'suppliersGave': [{'cid': cid, 'tanks': t, 'kits': k}
+                                    for cid, (t, k) in job.suppliers_gave.items()],
+                  'sections': [{'distributor': sec['distributor']['name'] if sec['distributor'] else None,
+                                'account': self._section_account(sec), 'characters': len(sec['cids']),
+                                'stoppedReason': sec['stoppedReason']} for sec in job.sections]}
+        self.last_report = {'kind': 'run', 'report': report, 'reason': job.reason, 'ended_at': self._clock()}
+        self._end_job(kind='run', report=report)
 
     def _supplier_estimates(self, stored, external, supplier_cids):
         """Each (non-external) supplier's estimated stock for start_run; None when unknown or it fails."""
@@ -384,22 +624,40 @@ class RestockRelay:
         self._check_can_start()
         scope = set(accounts if accounts is not None else self.launcher_accounts) - external
         job = self._start(Job(id=uuid.uuid4().hex, kind='refresh', accounts=scope,
-                              reason=reason, started_at=self._clock()))
-        self._to_distributor({'type': 'start_refresh', 'accounts': accounts})
+                              reason=reason, started_at=self._clock(), distributor_sid=self._first_distributor_sid()))
+        self._to_job_distributor({'type': 'start_refresh', 'accounts': accounts})
         return job
 
+    def _first_distributor_sid(self):
+        """A connected distributor: the first listed in the settings that is connected, else any."""
+        for d in (self._regional_settings() or {}).get('distributors') or []:
+            if d.get('account') in self._distributors:
+                return self._distributors[d['account']]
+        return next(iter(self._distributors.values()), None)
+
     def abort(self, reason):
-        """Asks the distributor to abort the active job; it ends on the distributor's report. False if none."""
-        if self.job is None:
+        """
+        Asks the distributor to abort the active job; it ends on the distributor's report, and a run starts no
+        further section. A run whose next section's client is still being launched ends now. False if no job.
+        """
+        job = self.job
+        if job is None:
             return False
         logger.info(f"Abort requested ({reason})")
-        self._to_distributor({'type': 'abort_run'})
+        job.aborting = True
+        if job.distributor_sid is not None:
+            self._to_job_distributor({'type': 'abort_run'})
+        elif job.kind == 'run' and job.sections and job.sections[job.section]['state'] == 'launching':
+            self._skip_cids(job, job.sections[job.section], NOT_REACHED, 'aborted')
+            self._advance(job)
         return True
 
-    def _check_can_start(self):
+    def _check_can_start(self, run=False):
+        """A run can also start with no distributor connected when the runner can launch its sections' clients."""
         if self.job is not None:
             raise JobRejected('A run or refresh is already in progress')
-        if self._distributor is None:
+        can_launch = run and self.section_client_needed is not None and self._launcher is not None
+        if not self._distributors and not can_launch:
             raise JobRejected('The distributor is not connected')
 
     def _start(self, job):
@@ -472,11 +730,31 @@ class RestockRelay:
 
     # --- settings ---
 
-    def push_settings(self):
-        """Sends the stored settings to the distributor (on its authentication and whenever they change)."""
+    def push_settings(self, sid=None):
+        """Sends the stored settings to every distributor (or only `sid`, on its authentication), whenever they
+        change."""
         settings = self.settings.get()
-        if settings is not None:
-            self._to_distributor({'type': 'settings', 'settings': settings})
+        if settings is None:
+            return
+        body = {'type': 'settings', 'settings': settings}
+        if sid is not None:
+            self._send(sid, 'distributor', body)
+        else:
+            self._to_distributors(body)
+
+    def _regional_settings(self):
+        """The stored settings with the regional fields filled in (see with_regional_defaults); None when unset."""
+        settings = self.settings.get()
+        if settings is None:
+            return None
+        from app.services.restock.settings import with_regional_defaults
+        return with_regional_defaults(settings, self._legacy_distributor_account())
+
+    def _legacy_distributor_account(self):
+        """The account a stored single distributor character runs on: the newest non-revoked distributor key's."""
+        key = (RestockKey.query.filter_by(role='distributor', revoked_at=None)
+               .order_by(RestockKey.created_at.desc(), RestockKey.id.desc()).first())
+        return key.account if key else None
 
     def _store_distributor_character(self, conn, body):
         cid, name, world = body.get('cid'), body.get('name'), body.get('world')
@@ -487,9 +765,16 @@ class RestockRelay:
         if settings is None:
             self._drop(conn, 'distributor_character without stored settings')
             return
-        settings = {**settings, 'distributorCid': cid, 'distributorName': f'{name}@{world}'}
+        from app.services.restock.settings import with_regional_defaults
+        entry = {'cid': cid, 'name': f'{name}@{world}', 'account': conn.account}
+        listed = with_regional_defaults(settings, self._legacy_distributor_account())['distributors']
+        if any(d['cid'] == cid for d in listed):
+            listed = [entry if d['cid'] == cid else d for d in listed]
+        else:
+            listed.append(entry)
+        settings = {**settings, 'distributorCid': cid, 'distributorName': f'{name}@{world}', 'distributors': listed}
         self.settings.put(settings, f'distributor:{conn.key_name}')
-        logger.info(f"Distributor character is {name}@{world}")
+        logger.info(f"Distributor character {name}@{world} ({conn.account}) added; {len(listed)} distributor(s)")
         self.push_settings()
 
     # --- messages ---
@@ -507,6 +792,9 @@ class RestockRelay:
         body, to = envelope['body'], envelope['to']
         handler = {'worker': self._from_worker, 'distributor': self._from_distributor,
                    'launcher': self._from_launcher}[conn.role]
+        if conn.role == 'distributor' and ((to == 'armada' and body['type'] in ('hello', 'chars', 'hb'))
+                                           or (to == 'distributor' and body['type'] == 'result')):
+            handler = self._from_worker  # the distributor's client speaking as its account's worker
         handler(conn, envelope['id'], to, body)
 
     def _from_worker(self, conn, id, to, body):
@@ -520,7 +808,7 @@ class RestockRelay:
                 self._drop(conn, f'{kind} claims a character that belongs to one of the owner\'s accounts')
                 return
             self.accounts.put(conn.account, characters)
-            self._to_distributor({'type': 'account_update', 'account': conn.account, 'characters': characters})
+            self._to_distributors({'type': 'account_update', 'account': conn.account, 'characters': characters})
         elif to == 'armada' and kind == 'hb':
             pass
         elif to == 'distributor' and kind == 'result':
@@ -562,6 +850,9 @@ class RestockRelay:
         elif kind == 'distributor_character':
             self._store_distributor_character(conn, body)
         elif kind == 'run_status':
+            if self.job is not None and conn.sid != self.job.distributor_sid:
+                self._drop(conn, 'run_status from a distributor not doing the job')
+                return True
             text = str(body.get('text', ''))
             self._log_progress(text)
             self.set_status(text, bool(body.get('busy')))
@@ -570,8 +861,11 @@ class RestockRelay:
         elif kind == 'run_outcome':
             self._store_outcome(conn, body.get('outcome'))
         elif kind == 'run_report':
-            if self.job is None:
+            if self.job is None or conn.sid != self.job.distributor_sid:
                 self._drop(conn, 'run_report without a job')
+                return True
+            if self.job.kind == 'run' and self.job.sections:
+                self._section_report(self.job, body.get('report'))
                 return True
             self.last_report = {'kind': body.get('kind'), 'report': body.get('report'),
                                 'reason': self.job.reason, 'ended_at': self._clock()}
@@ -582,20 +876,24 @@ class RestockRelay:
 
     def _live_job_progress(self, conn, kind):
         """The active job's progress for a run_plan / run_outcome from the live distributor; None (dropped) else."""
-        if (conn.sid != self._distributor or self.job is None or self.progress is None
+        if (self.job is None or conn.sid != self.job.distributor_sid or self.progress is None
                 or self.progress['jobId'] != self.job.id):
             self._drop(conn, f'{kind} without a job')
             return None
         return self.progress
 
-    def _store_plan(self, conn, characters):
+    def _store_plan(self, conn, characters):  # a run's sections each send one: their plans are appended
         progress = self._live_job_progress(conn, 'run_plan')
         if progress is None:
             return
         if not (isinstance(characters, list) and all(_valid_planned(c) for c in characters)):
             self._drop(conn, 'invalid run_plan')
             return
-        progress['plan'] = [{k: c[k] for k in ('cid', 'nameWorld', 'account', *PLAN_COUNTS)} for c in characters]
+        planned = [{k: c[k] for k in ('cid', 'nameWorld', 'account', *PLAN_COUNTS)} for c in characters]
+        if self.job.kind == 'run' and self.job.sections and self.job.section > 0:
+            progress['plan'] = progress['plan'] + planned
+        else:
+            progress['plan'] = planned
         self._progress_changed()
 
     def _store_outcome(self, conn, outcome):
@@ -631,7 +929,7 @@ class RestockRelay:
 
     def _route_order(self, conn, id, account, body):
         job = self.job
-        if job is None:
+        if job is None or conn.sid != job.distributor_sid:
             self._drop(conn, f'order to {account} outside a job')
             return
         if account not in job.accounts | job.suppliers:
@@ -652,7 +950,7 @@ class RestockRelay:
     def _route_launcher_command(self, conn, id, body):
         kind, nickname = body.get('kind'), body.get('nickname')
         job = self.job
-        if job is None:
+        if job is None or conn.sid != job.distributor_sid:
             self._drop(conn, f'launcher {kind} outside a job')
             return
         if kind not in FORWARDED_LAUNCHER_KINDS:
@@ -718,10 +1016,17 @@ class RestockRelay:
         if self.job is not None:
             self._launcher_command('restock_begin')
 
-    def _on_distributor_lost(self):
-        if self.job is not None:
-            logger.warning(f"Distributor disconnected during {self.job.kind} {self.job.id}; ending it")
-            self._end_job(reason_text='the distributor disconnected')
+    def _on_distributor_lost(self, sid):
+        job = self.job
+        if job is None or job.distributor_sid != sid:
+            return
+        if job.kind == 'run' and job.sections:
+            logger.warning(f"Distributor disconnected during section {job.section + 1} of run {job.id}; "
+                           f"going on with the next section")
+            self._section_report(job, None, 'the distributor disconnected')
+            return
+        logger.warning(f"Distributor disconnected during {job.kind} {job.id}; ending it")
+        self._end_job(reason_text='the distributor disconnected')
 
     # --- helpers ---
 
@@ -744,9 +1049,16 @@ class RestockRelay:
     def _send(self, sid, to, body, id=None, sender='armada'):
         self._emit(sid, 'msg', {'id': id or uuid.uuid4().hex, 'to': to, 'from': sender, 'body': body})
 
-    def _to_distributor(self, body):
-        if self._distributor is not None:
-            self._send(self._distributor, 'distributor', body)
+    def _to_job_distributor(self, body):
+        """To the distributor doing the active job (its current section)."""
+        sid = self.job.distributor_sid if self.job is not None else None
+        if sid is not None and sid in self._conns:
+            self._send(sid, 'distributor', body)
+
+    def _to_distributors(self, body, but=None):
+        for sid in list(self._distributors.values()):
+            if sid != but:
+                self._send(sid, 'distributor', body)
 
     def _to_workers(self, body):
         for account, sid in list(self._workers.items()):

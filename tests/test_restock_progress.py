@@ -289,3 +289,12 @@ def test_restock_page_renders_the_progress_card(app, client, db):
     _login(client)
     page = client.get('/restock/').get_data(as_text=True)
     assert 'id="restock-progress"' in page and 'id="progress-log"' in page and 'id="progress-rows"' in page
+
+
+def test_progress_page_includes_sections(running):
+    from app.services.restock.relay import page_progress
+    page = page_progress(running.progress)
+    # A single section with no distributor named: the run is as before (whoever is logged in distributes).
+    assert page['sections'] == [{'name': None, 'account': None, 'cids': 2, 'state': 'running',
+                                 'stoppedReason': None}]
+    assert page['section'] == 0

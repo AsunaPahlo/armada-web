@@ -42,11 +42,12 @@ def test_same_key_reconnect_replaces_old_connection(relay, io, keys):
                                   'external': False}]
 
 
-def test_second_distributor_key_refused_while_one_is_live(relay, io, keys):
+def test_second_distributor_key_on_another_account_accepted(relay, io, keys):
+    # Regional distributors: one distributor connection per account.
     connect(relay, 'd1', keys['dist'])
     connect(relay, 'd2', keys['dist2'])
-    assert io.events('d2', 'auth_failed') == [{'error': 'Another distributor is connected'}]
-    assert 'd2' in io.dropped and 'd1' not in io.dropped
+    assert io.events('d2', 'auth_ok')
+    assert 'd2' not in io.dropped and 'd1' not in io.dropped
 
 
 def test_second_launcher_key_refused_while_one_is_live(relay, io, keys, db):
