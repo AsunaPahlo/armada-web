@@ -20,7 +20,9 @@
     .restock-scroll thead th { position: sticky; top: 0; z-index: 2; background: var(--bs-dark, #212529); }
     .restock-scroll-characters { max-height: calc(100vh - 23rem); min-height: 18rem; }
     .restock-scroll-progress { max-height: 40vh; }
-    .restock-scroll-runs { max-height: calc(100vh - 17rem); min-height: 12rem; }
+    .restock-scroll-runs { max-height: calc(100vh - 36rem); min-height: 12rem; }
+    .restock-scroll-harbormaster { max-height: 15rem; }
+    #hm-table td, #hm-table th { white-space: nowrap; }
     /* The live run strip: one line on the page, the full detail in a popup */
     #restock-progress .progress { height: 0.7rem; min-width: 8rem; }
     #progress-current { min-width: 0; }
@@ -163,8 +165,34 @@
         </div>
     </div>
 
-    <!-- Right: recent runs -->
+    <!-- Right: Harbormaster, then recent runs -->
     <div class="col-xl-5">
+        <!-- Harbormaster: its last status report (restock.js) -->
+        <div class="card mb-3" id="hm-card">
+            <div class="card-header py-2 d-flex flex-wrap align-items-center gap-2">
+                <h5 class="mb-0 me-auto"><i class="bi bi-display"></i> Harbormaster</h5>
+                <span class="badge bg-secondary" id="hm-state">No report yet</span>
+                <small class="text-muted" id="hm-age"></small>
+                <button class="btn btn-outline-warning btn-sm d-none" id="btn-hm-pause"
+                        title="Stop Harbormaster's automatic launch / close (its own Pause button)">
+                    <i class="bi bi-pause-fill"></i> Pause
+                </button>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive restock-scroll restock-scroll-harbormaster">
+                    <table class="table table-dark table-sm mb-0 small" id="hm-table">
+                        <thead><tr><th>Account</th><th>Client</th><th>Subs</th><th>Next return</th>
+                            <th class="text-end" title="Minutes until a stuck client is force-closed">Force-close</th>
+                            <th class="text-end" title="Force-closes in the last 6 hours">Recent</th></tr></thead>
+                        <tbody id="hm-rows">
+                        <tr><td colspan="6" class="text-center text-muted py-3">Harbormaster has not reported yet
+                            (it needs Armada turned on in its Settings).</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
         <!-- Recent runs -->
         <div class="card">
             <div class="card-header py-2"><h5 class="mb-0"><i class="bi bi-clock-history"></i> Recent runs</h5></div>

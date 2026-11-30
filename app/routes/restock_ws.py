@@ -252,6 +252,11 @@ def init_restock(app, socketio):
 
     relay.on_progress(ProgressPusher(emit_progress, progress_snapshot, schedule))
 
+    def emit_harbormaster(view):
+        socketio.emit('restock_harbormaster', {'harbormaster': view}, to=ADMIN_ROOM, namespace='/')
+
+    relay.on_harbormaster(emit_harbormaster)
+
     @socketio.on('join_restock')
     def join_restock(*_):
         if (current_app.config.get('RESTOCK_ENABLED') and current_user.is_authenticated

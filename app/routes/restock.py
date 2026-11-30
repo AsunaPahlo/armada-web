@@ -4,6 +4,7 @@ the settings import.
 
 Every route returns 404 unless RESTOCK_ENABLED (env ARMADA_RESTOCK_ENABLED) is set, and requires an admin.
 """
+import logging
 from datetime import datetime
 
 from flask import Blueprint, abort, current_app, jsonify, render_template, request
@@ -20,6 +21,7 @@ from app.services.restock.settings import settings_error, with_regional_defaults
 from app.utils.csrf import csrf_required
 
 restock_bp = Blueprint('restock', __name__)
+logger = logging.getLogger(__name__)
 
 
 def _supplier_stock():
@@ -143,6 +145,7 @@ def api_state():
             'accounts': _accounts(rows, restock),
             'rows': [_page_row(r, restock) for r in rows],
             'supply': supply_check(rows, select_included(rows), stock),
+            'harbormaster': relay.harbormaster_view(),
         }
     runs = RestockRun.query.order_by(RestockRun.ended_at.desc(), RestockRun.id.desc()).limit(RECENT_RUNS).all()
     state['runs'] = [_page_run(r) for r in runs]
@@ -208,6 +211,23 @@ def api_abort():
     if not stopped:
         return jsonify({'success': False, 'message': 'Nothing to abort'}), 409
     return jsonify({'success': True, 'message': 'Abort requested'})
+
+
+@restock_bp.route('/api/harbormaster/<action>', methods=['POST'])
+@login_required
+@admin_required
+@csrf_required
+def api_harbormaster(action):
+    """Pauses or resumes Harbormaster (its automatic launch / close), as its own Pause button does."""
+    if action not in ('pause', 'resume'):
+        abort(404)
+    relay = get_relay()
+    with relay.lock:
+        sent = relay.send_launcher(action)
+    if sent is None:
+        return jsonify({'success': False, 'message': 'Harbormaster is not connected'}), 409
+    logger.info(f"Harbormaster {action} requested by {current_user.username}")
+    return jsonify({'success': True, 'message': 'Pause sent' if action == 'pause' else 'Resume sent'})
 
 
 # --- Settings page ---

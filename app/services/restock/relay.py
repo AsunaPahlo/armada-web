@@ -97,6 +97,41 @@ def _valid_character(c):
             and isinstance(c.get('hasSubmarines'), bool))
 
 
+HM_TEXT_MAX = 80        # longest text kept from a Harbormaster report
+HM_ACCOUNTS_MAX = 100   # most accounts kept from a Harbormaster report
+HM_AGES_MAX = 50        # most force-close ages kept per account
+
+
+def _hm_text(value):
+    return value[:HM_TEXT_MAX] if isinstance(value, str) else ''
+
+
+def _hm_number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else None
+
+
+def harbormaster_report(body):
+    """The kept part of Harbormaster's harbormaster_status message, or None when it is malformed."""
+    accounts = body.get('accounts')
+    if not isinstance(body.get('paused'), bool) or not isinstance(accounts, list):
+        return None
+    kept = []
+    for a in accounts[:HM_ACCOUNTS_MAX]:
+        if not isinstance(a, dict) or not isinstance(a.get('account'), str):
+            return None
+        ages = a.get('forceCloseAges')
+        ages = [int(x) for x in ages if _hm_number(x) is not None][:HM_AGES_MAX] if isinstance(ages, list) else []
+        kept.append({
+            'account': _hm_text(a['account']), 'state': _hm_text(a.get('state')), 'client': _hm_text(a.get('client')),
+            'subs': _hm_text(a.get('subs')), 'next': _hm_text(a.get('next')),
+            'uptimeHours': _hm_number(a.get('uptimeHours')), 'crashInMinutes': _hm_number(a.get('crashInMinutes')),
+            'queued': _hm_text(a.get('queued')) or None, 'forceCloseAges': ages,
+        })
+    return {'version': _hm_text(body.get('version')), 'paused': body['paused'],
+            'pausedForSeconds': _hm_number(body.get('pausedForSeconds')), 'restock': body.get('restock') is True,
+            'accounts': kept}
+
+
 def _valid_characters(characters):
     return isinstance(characters, list) and all(_valid_character(c) for c in characters)
 
@@ -176,6 +211,10 @@ class RestockRelay:
         self._launcher_reply_hooks = []
         self._progress_hooks = []
         self._armada_requests = set()  # ids of send_launcher commands awaiting the launcher's reply
+        # Harbormaster's last status report (harbormaster_report) and the clock() it arrived at; kept while it
+        # is offline so the page shows what it last said
+        self._harbormaster = None
+        self._harbormaster_hooks = []
 
     # --- hooks ---
 
@@ -195,6 +234,27 @@ class RestockRelay:
     def on_progress(self, callback):
         """callback(progress) whenever the run progress changes (job start and end, plan, outcome, log line)."""
         self._progress_hooks.append(callback)
+
+    def on_harbormaster(self, callback):
+        """callback(harbormaster_view()) when Harbormaster reports, connects or disconnects."""
+        self._harbormaster_hooks.append(callback)
+
+    def harbormaster_view(self):
+        """What the page shows of Harbormaster: its last report with ages brought up to now, online (connected)
+        and ageSeconds (since the report); None before its first report."""
+        if self._harbormaster is None:
+            return None
+        report, received = self._harbormaster
+        age = max(0, int(self._clock() - received))
+        paused_for = report['pausedForSeconds']
+        return {**report, 'online': self._launcher is not None, 'ageSeconds': age,
+                'pausedForSeconds': int(paused_for) + age if report['paused'] and paused_for is not None else None,
+                'accounts': [{**a, 'forceCloseAges': [x + age for x in a['forceCloseAges']]}
+                             for a in report['accounts']]}
+
+    def _harbormaster_changed(self):
+        if self._harbormaster is not None:
+            self._call(self._harbormaster_hooks, self.harbormaster_view())
 
     def _progress_changed(self):
         self._call(self._progress_hooks, self.progress)
@@ -306,6 +366,7 @@ class RestockRelay:
         elif key.role == 'launcher':
             self._launcher = sid
             self._on_launcher_connected()
+            self._harbormaster_changed()
 
     def _conflict(self, key):
         if key.role == 'launcher' and self._launcher is not None:
@@ -342,6 +403,7 @@ class RestockRelay:
             self._launcher = None
             self._fail_pending('launcher', 'Launcher disconnected', 'launcher')
             self._fail_armada_requests('Launcher disconnected')
+            self._harbormaster_changed()
         logger.info(f"Disconnected {conn.key_name}")
 
     def revoke(self, key_id):
@@ -1025,6 +1087,13 @@ class RestockRelay:
                 self._send(requester[0], 'distributor', body, id=id, sender='launcher')
                 return
             self._drop(conn, f'launcher_reply with unknown id {id}')
+        elif kind == 'harbormaster_status' and to == 'armada':
+            report = harbormaster_report(body)
+            if report is None:
+                self._drop(conn, 'invalid harbormaster_status')
+                return
+            self._harbormaster = (report, self._clock())
+            self._harbormaster_changed()
         elif kind == 'accounts' and to == 'armada':
             accounts = body.get('accounts')
             if isinstance(accounts, list) and all(isinstance(a, str) for a in accounts):

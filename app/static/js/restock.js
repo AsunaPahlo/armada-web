@@ -147,6 +147,8 @@
             document.getElementById('restock-rows').addEventListener('click', e => this.onTableClick(e));
             document.getElementById('restock-rows').addEventListener('change', e => this.onTableChange(e));
             document.getElementById('restock-runs').addEventListener('click', e => this.onRunsClick(e));
+            document.getElementById('btn-hm-pause').addEventListener('click', () => this.toggleHarbormaster());
+            setInterval(() => this.renderHarbormasterAge(), 5000);
             this.connectSocket();
             this.load();
             setInterval(() => this.load(), POLL_MS);
@@ -167,6 +169,10 @@
                     this.renderStatus();
                 }
                 if (jobId !== this.lastJobId) this.load();  // a job started or ended: refresh rows and runs
+            });
+            socket.on('restock_harbormaster', payload => {
+                if (!this.state) return;
+                this.setHarbormaster(payload.harbormaster);
             });
             socket.on('restock_progress', payload => {
                 if (!this.state) return;
@@ -191,6 +197,7 @@
             this.renderProgress();
             this.renderRows();
             this.renderRuns();
+            this.setHarbormaster(this.state.harbormaster);
         }
 
         // --- selection ---
@@ -493,6 +500,116 @@
                 <td class="text-end">${fmtDays(r.restockDays, r.restockLimit)}</td>
                 <td class="text-end">${badges.join(' ')}</td>
             </tr>`;
+        }
+
+        // --- Harbormaster ---
+
+        setHarbormaster(hm) {
+            this.state.harbormaster = hm;
+            // Ages count from when the report came in, so the page keeps them current between reports
+            this.hmReceivedAt = Date.now() - (hm ? hm.ageSeconds * 1000 : 0);
+            this.renderHarbormaster();
+        }
+
+        static fmtSpan(seconds) {
+            if (seconds === null || seconds === undefined) return '';
+            if (seconds < 90) return `${Math.round(seconds)} s`;
+            const minutes = Math.round(seconds / 60);
+            if (minutes < 90) return `${minutes} min`;
+            const hours = Math.floor(minutes / 60);
+            return `${hours} h ${String(minutes % 60).padStart(2, '0')} min`;
+        }
+
+        hmElapsed() {
+            return Math.max(0, (Date.now() - this.hmReceivedAt) / 1000);
+        }
+
+        renderHarbormasterAge() {
+            const hm = this.state && this.state.harbormaster;
+            const age = document.getElementById('hm-age');
+            if (!hm) {
+                age.textContent = '';
+                return;
+            }
+            const elapsed = this.hmElapsed();
+            age.textContent = `${hm.version ? 'v' + hm.version + ' · ' : ''}heard from ${RestockPage.fmtSpan(elapsed)} ago`;
+            age.classList.toggle('text-warning', elapsed > 120);
+            age.classList.toggle('text-muted', elapsed <= 120);
+            this.renderHarbormasterBadge();
+        }
+
+        renderHarbormasterBadge() {
+            const hm = this.state.harbormaster;
+            const badge = document.getElementById('hm-state');
+            if (!hm) {
+                badge.className = 'badge bg-secondary';
+                badge.textContent = 'No report yet';
+            } else if (!hm.online) {
+                badge.className = 'badge bg-danger';
+                badge.textContent = 'Offline';
+            } else if (hm.maintenance) {
+                badge.className = 'badge bg-danger';
+                badge.textContent = 'Maintenance';
+            } else if (hm.paused) {
+                badge.className = 'badge bg-warning text-dark';
+                badge.textContent = hm.pausedForSeconds === null ? 'Paused'
+                    : `Paused ${RestockPage.fmtSpan(hm.pausedForSeconds - hm.ageSeconds + this.hmElapsed())}`;
+            } else if (hm.restock) {
+                badge.className = 'badge bg-info text-dark';
+                badge.textContent = 'Restock mode';
+            } else {
+                badge.className = 'badge bg-success';
+                badge.textContent = 'Running';
+            }
+        }
+
+        renderHarbormaster() {
+            const hm = this.state.harbormaster;
+            const button = document.getElementById('btn-hm-pause');
+            const body = document.getElementById('hm-rows');
+            this.renderHarbormasterAge();
+            this.renderHarbormasterBadge();
+            if (!hm) {
+                button.classList.add('d-none');
+                return;
+            }
+            button.disabled = false;
+            button.innerHTML = hm.paused ? '<i class="bi bi-play-fill"></i> Resume' : '<i class="bi bi-pause-fill"></i> Pause';
+            button.className = `btn btn-sm ${hm.paused ? 'btn-outline-success' : 'btn-outline-warning'}${hm.online ? '' : ' d-none'}`;
+
+            const stateClass = {running: 'text-success', manual: 'text-info', launcher: 'text-danger',
+                                disabled: 'text-muted', on_request: 'text-muted'};
+            if (hm.accounts.length === 0) {
+                body.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-3">No accounts</td></tr>';
+                return;
+            }
+            body.innerHTML = hm.accounts.map(a => {
+                const client = a.queued ? `${esc(a.queued)}…` : esc(a.client || a.state);
+                const recent = a.forceCloseAges.length;
+                return `<tr${hm.online ? '' : ' class="opacity-50"'}>
+                    <td>${esc(a.account)}</td>
+                    <td class="${stateClass[a.state] || ''}">${client}</td>
+                    <td>${esc(a.subs || '—')}</td>
+                    <td class="text-truncate" style="max-width: 10rem;" title="${esc(a.next)}">${esc(a.next)}</td>
+                    <td class="text-end">${a.crashInMinutes === null ? '' : `${a.crashInMinutes} min`}</td>
+                    <td class="text-end${recent >= 3 ? ' text-danger fw-semibold' : ''}">${recent || ''}</td>
+                </tr>`;
+            }).join('');
+        }
+
+        async toggleHarbormaster() {
+            const hm = this.state.harbormaster;
+            if (!hm) return;
+            const action = hm.paused ? 'resume' : 'pause';
+            if (action === 'pause' && !confirm('Pause Harbormaster? Nothing automatic happens to any client until it is resumed.')) return;
+            const button = document.getElementById('btn-hm-pause');
+            button.disabled = true;
+            const data = await post(`/restock/api/harbormaster/${action}`);
+            if (!data.success) {
+                button.disabled = false;
+                showMessage(this.message, data.message || `Could not ${action} Harbormaster`, 'danger');
+            }
+            // Harbormaster sends a new report as soon as it pauses or resumes
         }
 
         renderRuns() {
