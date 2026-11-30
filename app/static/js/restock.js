@@ -547,7 +547,7 @@
             } else if (!hm.online) {
                 badge.className = 'badge bg-danger';
                 badge.textContent = 'Offline';
-            } else if (hm.maintenance) {
+            } else if (hm.maintenance && hm.maintenance.state === 'down') {
                 badge.className = 'badge bg-danger';
                 badge.textContent = 'Maintenance';
             } else if (hm.paused) {
@@ -569,6 +569,15 @@
             const body = document.getElementById('hm-rows');
             this.renderHarbormasterAge();
             this.renderHarbormasterBadge();
+            const maintenance = document.getElementById('hm-maintenance');
+            const m = hm && hm.maintenance;
+            maintenance.classList.toggle('d-none', !m);
+            if (m) {
+                maintenance.className = `alert ${m.state === 'down' ? 'alert-danger' : 'alert-warning'} mb-0 py-1 px-3 rounded-0 small`;
+                maintenance.textContent = m.state === 'down'
+                    ? `${m.text || 'Game maintenance'} (restock runs are skipped)`
+                    : m.text || `Maintenance at ${m.at}`;
+            }
             if (!hm) {
                 button.classList.add('d-none');
                 return;
@@ -584,7 +593,9 @@
                 return;
             }
             body.innerHTML = hm.accounts.map(a => {
-                const client = a.queued ? `${esc(a.queued)}…` : esc(a.client || a.state);
+                const queued = {launch: 'Launch queued', close: 'Close queued', launching: 'Launching',
+                                closing: 'Closing'}[a.queued];
+                const client = a.queued ? `${esc(queued || a.queued)}…` : esc(a.client || a.state);
                 const recent = a.forceCloseAges.length;
                 return `<tr${hm.online ? '' : ' class="opacity-50"'}>
                     <td>${esc(a.account)}</td>

@@ -99,3 +99,41 @@ def test_pause_route_is_admin_only(client, app, db):
     app.config['RESTOCK_ENABLED'] = True
     _login(client, role='viewer')
     assert client.post('/restock/api/harbormaster/pause').status_code in (302, 403, 404)
+
+
+# ---- maintenance ----
+
+def test_maintenance_is_kept_and_counted_down(relay, io, keys, clock):
+    connect(relay, 'l1', keys['launcher'])
+    msg(relay, 'l1', 'armada', dict(REPORT, maintenance={'state': 'scheduled', 'at': '2026-12-01T08:00',
+                                                         'text': 'Maintenance at Tue Dec 01 08:00', 'inSeconds': 600,
+                                                         'junk': 1}))
+    clock.t += 60
+    view = relay.harbormaster_view()
+    assert view['maintenance'] == {'state': 'scheduled', 'at': '2026-12-01T08:00',
+                                   'text': 'Maintenance at Tue Dec 01 08:00', 'inSeconds': 540}
+    assert relay.harbormaster_in_maintenance() is False
+    msg(relay, 'l1', 'armada', dict(REPORT, maintenance={'state': 'down', 'at': '2026-12-01T08:00', 'text': 'x',
+                                                         'inSeconds': None}))
+    assert relay.harbormaster_in_maintenance() is True
+    relay.on_disconnect('l1')
+    assert relay.harbormaster_in_maintenance() is True  # what it last said still holds
+
+
+def test_bad_maintenance_is_none(relay, io, keys):
+    connect(relay, 'l1', keys['launcher'])
+    msg(relay, 'l1', 'armada', dict(REPORT, maintenance={'state': 'party'}))
+    assert relay.harbormaster_view()['maintenance'] is None
+    msg(relay, 'l1', 'armada', REPORT)
+    assert relay.harbormaster_view()['maintenance'] is None
+
+
+def test_runs_are_refused_during_maintenance(relay, io, keys):
+    from app.services.restock.runner import RestockRunner
+    connect(relay, 'l1', keys['launcher'])
+    msg(relay, 'l1', 'armada', dict(REPORT, maintenance={'state': 'down', 'at': '2026-12-01T08:00', 'text': 'x'}))
+    notes = []
+    runner = RestockRunner(relay, sleep=lambda s: None, spawn=lambda fn: fn(), notify=lambda m, s='info': notes.append(m))
+    ok, message = runner.start({1}, 'schedule:Nightly', unattended=True)
+    assert ok is False and message == 'Harbormaster is in game maintenance'
+    assert notes == []  # skipped quietly; the maintenance is known

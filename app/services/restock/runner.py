@@ -77,6 +77,9 @@ class RestockRunner:
             if self.busy or relay.job is not None:
                 logger.info(f"Restock start ({reason}) skipped: a run is in progress")
                 return False, 'A run or refresh is already in progress'
+            if relay.harbormaster_in_maintenance():
+                logger.info(f"Restock start ({reason}) skipped: Harbormaster is in game maintenance")
+                return False, 'Harbormaster is in game maintenance'
             if relay.connected_distributor():
                 try:
                     relay.begin_run(cids, reason, include_external)

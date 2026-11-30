@@ -110,6 +110,15 @@ def _hm_number(value):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else None
 
 
+def _hm_maintenance(value):
+    """{state: scheduled | down, at, text, inSeconds} from a report's maintenance, or None."""
+    if not isinstance(value, dict) or value.get('state') not in ('scheduled', 'down'):
+        return None
+    return {'state': value['state'], 'at': _hm_text(value.get('at')),
+            'text': value.get('text')[:200] if isinstance(value.get('text'), str) else '',
+            'inSeconds': _hm_number(value.get('inSeconds')) if value['state'] == 'scheduled' else None}
+
+
 def harbormaster_report(body):
     """The kept part of Harbormaster's harbormaster_status message, or None when it is malformed."""
     accounts = body.get('accounts')
@@ -129,7 +138,7 @@ def harbormaster_report(body):
         })
     return {'version': _hm_text(body.get('version')), 'paused': body['paused'],
             'pausedForSeconds': _hm_number(body.get('pausedForSeconds')), 'restock': body.get('restock') is True,
-            'accounts': kept}
+            'maintenance': _hm_maintenance(body.get('maintenance')), 'accounts': kept}
 
 
 def _valid_characters(characters):
@@ -247,10 +256,18 @@ class RestockRelay:
         report, received = self._harbormaster
         age = max(0, int(self._clock() - received))
         paused_for = report['pausedForSeconds']
-        return {**report, 'online': self._launcher is not None, 'ageSeconds': age,
+        maintenance = report['maintenance']
+        if maintenance is not None and maintenance['inSeconds'] is not None:
+            maintenance = {**maintenance, 'inSeconds': max(0, int(maintenance['inSeconds']) - age)}
+        return {**report, 'online': self._launcher is not None, 'ageSeconds': age, 'maintenance': maintenance,
                 'pausedForSeconds': int(paused_for) + age if report['paused'] and paused_for is not None else None,
                 'accounts': [{**a, 'forceCloseAges': [x + age for x in a['forceCloseAges']]}
                              for a in report['accounts']]}
+
+    def harbormaster_in_maintenance(self):
+        """Harbormaster last said game maintenance is on (it launches nothing until Back up)."""
+        report = self._harbormaster[0] if self._harbormaster is not None else None
+        return bool(report and report['maintenance'] and report['maintenance']['state'] == 'down')
 
     def _harbormaster_changed(self):
         if self._harbormaster is not None:
