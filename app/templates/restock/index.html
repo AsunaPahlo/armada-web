@@ -12,19 +12,22 @@
     .restock-status-text { min-height: 1.5em; }
     #restock-table td, #restock-table th { vertical-align: middle; }
     .restock-progress-row-active td { background: rgba(13, 202, 240, 0.12) !important; }
-    .restock-progress-log { max-height: 8rem; overflow-y: auto; font-family: var(--bs-font-monospace);
+    .restock-progress-log { max-height: 30vh; overflow-y: auto; font-family: var(--bs-font-monospace);
         font-size: 0.76rem; background: rgba(0, 0, 0, 0.25); border-radius: 0.25rem; padding: 0.4rem 0.6rem; }
     .restock-progress-log .log-time { color: var(--bs-secondary-color, #8a8f98); margin-right: 0.6rem; }
     /* Each panel scrolls on its own so the page itself fits on one screen */
     .restock-scroll { overflow-y: auto; }
     .restock-scroll thead th { position: sticky; top: 0; z-index: 2; background: var(--bs-dark, #212529); }
-    .restock-scroll-characters { max-height: calc(100vh - 21rem); min-height: 18rem; }
-    .restock-scroll-progress { max-height: 12rem; }
-    .restock-scroll-runs { max-height: 14rem; }
+    .restock-scroll-characters { max-height: calc(100vh - 23rem); min-height: 18rem; }
+    .restock-scroll-progress { max-height: 40vh; }
+    .restock-scroll-runs { max-height: calc(100vh - 17rem); min-height: 12rem; }
+    /* The live run strip: one line on the page, the full detail in a popup */
+    #restock-progress .progress { height: 0.7rem; min-width: 8rem; }
+    #progress-current { min-width: 0; }
     #restock-runs-table td, #restock-runs-table th { white-space: nowrap; }
     #restock-runs-table td:nth-child(4) { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; }
     @media (max-width: 1199.98px) {
-        .restock-scroll-characters { max-height: none; min-height: 0; }
+        .restock-scroll-characters, .restock-scroll-runs { max-height: none; min-height: 0; }
     }
 </style>
 {% endblock %}
@@ -74,6 +77,23 @@
             <i class="bi bi-exclamation-triangle"></i> No restock settings are stored yet. Import them from the
             distributor's plugin or fill them in on the Settings page.
         </div>
+    </div>
+</div>
+
+<!-- Live run strip (filled by restock.js; shown while a run or refresh goes and briefly after it ends) -->
+<div class="card mb-3 border-info d-none" id="restock-progress">
+    <div class="card-body py-2 d-flex flex-wrap align-items-center gap-3">
+        <span class="fw-semibold text-nowrap" id="progress-strip-title"><i class="bi bi-activity"></i> Run</span>
+        <div class="progress flex-grow-1" style="max-width: 16rem;" role="progressbar" id="progress-bar-wrap"
+             aria-label="Characters done" aria-valuemin="0" aria-valuemax="100">
+            <div class="progress-bar bg-info" id="progress-bar" style="width: 0%"></div>
+        </div>
+        <span class="small text-nowrap" id="progress-counts"></span>
+        <span class="small text-truncate flex-grow-1" id="progress-current"></span>
+        <button class="btn btn-outline-info btn-sm text-nowrap" id="btn-progress-details"
+                data-bs-toggle="modal" data-bs-target="#restock-progress-modal">
+            <i class="bi bi-list-check"></i> Details
+        </button>
     </div>
 </div>
 
@@ -142,31 +162,8 @@
         </div>
     </div>
 
-    <!-- Right: the current run and recent runs -->
-    <div class="col-xl-5 d-flex flex-column gap-3">
-        <!-- Current run (filled by restock.js; hidden until there is a run or refresh to show) -->
-        <div class="card d-none" id="restock-progress">
-            <div class="card-header py-2 d-flex flex-wrap justify-content-between align-items-center gap-2">
-                <h5 class="mb-0"><i class="bi bi-activity"></i> <span id="progress-title">Current run</span></h5>
-                <span class="small" id="progress-counts"></span>
-            </div>
-            <div class="card-body py-2">
-                <div class="progress mb-1" style="height: 0.8rem;" role="progressbar" id="progress-bar-wrap"
-                     aria-label="Characters done" aria-valuemin="0" aria-valuemax="100">
-                    <div class="progress-bar bg-info" id="progress-bar" style="width: 0%"></div>
-                </div>
-                <div class="small text-muted mb-2" id="progress-totals"></div>
-                <div class="table-responsive restock-scroll restock-scroll-progress">
-                    <table class="table table-dark table-sm mb-0 small">
-                        <thead><tr><th>Character</th><th>Account</th><th>Status</th><th class="text-end">Given</th></tr></thead>
-                        <tbody id="progress-rows"></tbody>
-                    </table>
-                </div>
-                <div class="small text-muted mt-2 mb-1"><i class="bi bi-journal-text"></i> Log (newest first)</div>
-                <div class="restock-progress-log" id="progress-log"></div>
-            </div>
-        </div>
-
+    <!-- Right: recent runs -->
+    <div class="col-xl-5">
         <!-- Recent runs -->
         <div class="card">
             <div class="card-header py-2"><h5 class="mb-0"><i class="bi bi-clock-history"></i> Recent runs</h5></div>
@@ -182,6 +179,32 @@
                         </tbody>
                     </table>
                 </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- The live run's full detail: each character in serving order, and the log -->
+<div class="modal fade" id="restock-progress-modal" tabindex="-1" aria-labelledby="progress-title" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content bg-dark">
+            <div class="modal-header py-2">
+                <h5 class="modal-title" id="progress-title">Current run</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div class="d-flex flex-wrap justify-content-between gap-2 small mb-2">
+                    <span id="progress-modal-counts"></span>
+                    <span class="text-muted" id="progress-totals"></span>
+                </div>
+                <div class="table-responsive restock-scroll restock-scroll-progress">
+                    <table class="table table-dark table-sm mb-0 small">
+                        <thead><tr><th>Character</th><th>Account</th><th>Status</th><th class="text-end">Given</th></tr></thead>
+                        <tbody id="progress-rows"></tbody>
+                    </table>
+                </div>
+                <div class="small text-muted mt-3 mb-1"><i class="bi bi-journal-text"></i> Log (newest first)</div>
+                <div class="restock-progress-log" id="progress-log"></div>
             </div>
         </div>
     </div>

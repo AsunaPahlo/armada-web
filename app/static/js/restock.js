@@ -120,6 +120,7 @@
     // --- the Restock page ---
 
     const POLL_MS = 15000;
+    const STRIP_LINGER_MS = 60000;  // the live run strip stays this long after a job ends
 
     class RestockPage {
         constructor() {
@@ -232,17 +233,20 @@
         }
 
         /**
-         * The "Current run" card: the distributor's plan in serving order with each character's outcome, the
-         * character it is working on (the first unserved one named in the latest log line), totals and the log.
+         * The live run: a one-line strip on the page (progress, counts, what it is doing now) and, in the Details
+         * popup, the distributor's plan in serving order with each character's outcome, the character it is
+         * working on (the first unserved one named in the latest log line), totals and the log. The strip stays
+         * while the job runs and for STRIP_LINGER_MS after it ends; the popup keeps the last job's detail.
          */
         renderProgress() {
-            const card = document.getElementById('restock-progress');
+            const strip = document.getElementById('restock-progress');
             const p = this.state && this.state.progress;
-            if (!p) {
-                card.classList.add('d-none');
-                return;
-            }
-            card.classList.remove('d-none');
+            clearTimeout(this.stripTimer);
+            const endedAgo = p && p.ended ? Date.now() - new Date(p.endedAt).getTime() : 0;
+            const showStrip = Boolean(p) && (!p.ended || endedAgo < STRIP_LINGER_MS);
+            strip.classList.toggle('d-none', !showStrip);
+            if (showStrip && p.ended) this.stripTimer = setTimeout(() => this.renderProgress(), STRIP_LINGER_MS - endedAgo);
+            if (!p) return;
             const outcomes = p.outcomes || {};
             const log = p.log || [];
             const plan = p.plan || [];
@@ -273,10 +277,17 @@
                 (!p.ended ? ' <span class="badge bg-info text-dark">running</span>'
                     : p.stoppedReason ? ` <span class="badge bg-warning text-dark">Stopped: ${esc(p.stoppedReason)}</span>`
                     : ' <span class="badge bg-success">finished</span>');
-            document.getElementById('progress-counts').innerHTML = rows.length
+            document.getElementById('progress-strip-title').innerHTML = !p.ended
+                ? `<span class="spinner-grow spinner-grow-sm text-info"></span> ${kind} in progress`
+                : `<i class="bi bi-activity"></i> Last ${kind.toLowerCase()} ` + (p.stoppedReason
+                    ? '<span class="badge bg-warning text-dark">stopped</span>'
+                    : '<span class="badge bg-success">finished</span>');
+            const counts = rows.length
                 ? `<strong>${served} of ${plan.length}</strong> done · ` +
                   `<span class="${skipped ? 'text-warning' : 'text-muted'}">${skipped} skipped</span>`
                 : '';
+            document.getElementById('progress-counts').innerHTML = counts;
+            document.getElementById('progress-modal-counts').innerHTML = counts;
             const pct = plan.length ? Math.round(100 * plannedDone / plan.length) : (p.ended ? 100 : 0);
             const bar = document.getElementById('progress-bar');
             bar.style.width = `${pct}%`;
@@ -296,6 +307,16 @@
             const active = p.ended || !latest ? named : named || pending[0] || null;
             const activeStatus = !active ? '' : named ? latest.split(' / ').pop() : latest;
             const next = p.ended ? null : pending.find(c => c !== active) || null;
+            const current = document.getElementById('progress-current');
+            current.innerHTML = p.ended
+                ? (p.stoppedReason ? `<span class="text-warning">Stopped: ${esc(p.stoppedReason)}</span>`
+                    : `<span class="text-muted">Ended ${esc(fmtClock(p.endedAt, false))}</span>`)
+                : active
+                    ? `<i class="bi bi-play-circle text-info"></i> <strong>${esc(active.nameWorld || active.cid)}</strong>` +
+                      ` <span class="text-info">${esc(activeStatus)}</span>` +
+                      (next ? ` <span class="text-muted">· next: ${esc(next.nameWorld || next.cid)}</span>` : '')
+                    : `<span class="text-muted">${esc(latest || 'Waiting for the distributor\'s plan…')}</span>`;
+            current.title = latest;
             const body = document.getElementById('progress-rows');
             if (rows.length === 0) {
                 body.innerHTML = `<tr><td colspan="4" class="text-center text-muted py-3">${
