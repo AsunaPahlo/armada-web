@@ -193,3 +193,15 @@ def test_abort_while_section_client_launching_ends_run(two, io):
     assert two.job is None
     assert two.last_report['report']['stoppedReason'] == 'aborted'
     assert not two.start_section(job.id, 1)
+
+
+def test_disconnect_keeps_outcomes_already_streamed(two, io):
+    two.begin_run([10, 20], 'manual')
+    msg(two, 'd1', 'armada', {'type': 'run_outcome', 'outcome': outcome(10, 'Eu Alt@Moogle')}, id='o1')
+    two.on_disconnect('d1')
+    report(two, 'd2', [outcome(20, 'Na Alt@Gilgamesh')], id='r2')
+    combined = two.last_report['report']
+    by = {o['cid']: o for o in combined['outcomes']}
+    assert by[10]['skipReason'] is None and by[10]['tanksAfter'] == 3000
+    assert [o['cid'] for o in combined['outcomes']].count(10) == 1
+    assert two.progress['outcomes'][10]['skipReason'] is None

@@ -136,3 +136,64 @@ def test_runner_unattended_launches_first_sections_account(runner, stored, io, k
     assert ok, message
     assert ('launch', 'Main2') in launcher_commands(io) and ('launch', 'Main') not in launcher_commands(io)
     assert io.bodies('d2', 'start_run')[0]['selection'] == {'cids': [20]}
+
+
+def _restock_end_after(io, kind, nickname):
+    sent = launcher_commands(io)
+    return sent.index(('restock_end', None)) > sent.index((kind, nickname))
+
+
+def test_runner_launched_client_closed_before_restock_end_when_last_section_skipped(runner, stored, io, keys, script,
+                                                                                    launcher):
+    connect(stored, 'd1', keys['dist'])
+    runner.start({10, 20}, 'manual:admin')
+    report(stored, 'd1', [outcome(10, 'Eu Alt@Moogle')])  # Main2 is launched but never connects
+    assert stored.job is None
+    assert _restock_end_after(io, 'close', 'Main2')
+    assert not runner.busy
+
+
+def test_runner_failed_section_launch_does_not_block_the_next(runner, stored, io, keys, script, launcher, db):
+    from app.models.restock import RestockKey
+    key, plain = RestockKey.create('Dist 3', 'distributor', 'Main3', False, 'admin')
+    db.session.add(key)
+    db.session.commit()
+    oce = {'cid': 6, 'name': 'Oce Dist@Ravana', 'account': 'Main3'}
+    stored.settings.put({**SETTINGS, 'included': [10, 20, 30], 'distributors': [EU_DIST, NA_DIST, oce]}, 'admin')
+    stored.accounts.put('Third', [char(30, 'Oce Alt', 'Ravana')])
+    connect(stored, 'd1', keys['dist'])
+    runner.start({10, 20, 30}, 'manual:admin')
+
+    def answer_launches():
+        for p in io.events('l1', 'msg'):
+            body = p['body']
+            if body.get('kind') != 'launch' or p['id'] in answered:
+                continue
+            answered.add(p['id'])
+            if body.get('nickname') == 'Main2':
+                msg(stored, 'l1', 'armada', {'type': 'launcher_reply', 'ok': False, 'error': 'no such account'},
+                    id=p['id'])
+            else:
+                msg(stored, 'l1', 'armada', {'type': 'launcher_reply', 'ok': True}, id=p['id'])
+                connect(stored, 'd3', plain)
+    answered = set()
+    script.steps.append(answer_launches)
+    report(stored, 'd1', [outcome(10, 'Eu Alt@Moogle')])
+
+    starts = io.bodies('d3', 'start_run')
+    assert len(starts) == 1 and starts[0]['selection'] == {'cids': [30]}
+    report(stored, 'd3', [outcome(30, 'Oce Alt@Ravana')], id='r3')
+    outcomes = {o['cid']: o['skipReason'] for o in stored.last_report['report']['outcomes']}
+    assert outcomes[30] is None and outcomes[20].startswith('distributor client unavailable')
+
+
+def test_runner_abort_while_section_client_launching_closes_it(runner, stored, io, keys, script, launcher):
+    connect(stored, 'd1', keys['dist'])
+    runner.start({10, 20}, 'manual:admin')
+    script.at(5, lambda: runner.abort('manual'))
+    report(stored, 'd1', [outcome(10, 'Eu Alt@Moogle')])
+    assert stored.job is None
+    assert stored.last_report['report']['stoppedReason'] == 'aborted'
+    assert _restock_end_after(io, 'close', 'Main2')
+    assert launcher_commands(io).count(('restock_end', None)) == 1
+    assert not runner.busy

@@ -536,7 +536,7 @@ class RestockRelay:
         outcome = {'cid': cid, 'nameWorld': f"{c.get('name', '?')}@{c.get('homeWorld', '?')}",
                    'tanksBefore': tanks, 'kitsBefore': kits, 'tanksAfter': tanks, 'kitsAfter': kits,
                    'skipReason': reason}
-        job.outcomes.append(outcome)
+        self._put_outcome(job, outcome)
         if self.progress is not None and self.progress['jobId'] == job.id:
             self.progress['outcomes'][cid] = outcome
             self._progress_changed()
@@ -562,7 +562,7 @@ class RestockRelay:
             outcomes = report.get('outcomes')
             for o in outcomes if isinstance(outcomes, list) else []:
                 if _valid_outcome(o):
-                    job.outcomes.append(o)
+                    self._put_outcome(job, o)
             stopped = report.get('stoppedReason')
             sec['stoppedReason'] = stopped if isinstance(stopped, str) and stopped else None
             self._took_from_suppliers(job, report.get('suppliersGave'))
@@ -903,9 +903,20 @@ class RestockRelay:
         if not _valid_outcome(outcome):
             self._drop(conn, 'invalid run_outcome')
             return
-        progress['outcomes'][outcome['cid']] = {k: outcome[k] for k in
-                                                ('cid', 'nameWorld', *OUTCOME_COUNTS, 'skipReason')}
+        kept = {k: outcome[k] for k in ('cid', 'nameWorld', *OUTCOME_COUNTS, 'skipReason')}
+        progress['outcomes'][outcome['cid']] = kept
+        if self.job.kind == 'run' and len(self.job.sections) > 1:
+            self._put_outcome(self.job, kept)  # kept if the section ends without a report (disconnect)
         self._progress_changed()
+
+    @staticmethod
+    def _put_outcome(job, outcome):
+        """Adds a character's outcome to the run's, replacing an earlier one for the same character."""
+        for i, o in enumerate(job.outcomes):
+            if o.get('cid') == outcome['cid']:
+                job.outcomes[i] = outcome
+                return
+        job.outcomes.append(outcome)
 
     def _log_progress(self, text):
         """Appends a run_status line to the progress log (not a repeat of the last line; the newest 500 kept)."""
