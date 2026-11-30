@@ -270,7 +270,7 @@ class RestockRunner:
             return
         _, accounts = self._close_after
         self._close_after = None
-        logger.info(f"Closing the distributor client(s) ({', '.join(accounts)}) launched for {job.kind} {job.id}")
+        logger.info(f"Closing the distributor client ({', '.join(accounts)}) launched for {job.kind} {job.id}")
         self._relay.hold_restock_end()
         self.busy, self._abort = True, False
         self._last_heartbeat = self._clock()  # the relay kept restock mode alive during the job
