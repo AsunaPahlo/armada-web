@@ -104,6 +104,26 @@ def supply_check(rows, selection, stock=None):
     }
 
 
+def supplier_estimates(accounts, supplier_cids, stock):
+    """What each supplier can hand over in all, for the distributor to ask the best-stocked one first.
+
+    accounts: {nickname: [character dicts]} as stored; stock: supplier_stock()'s result. Tanks: the bags plus what the
+    FC's credits buy (an FC shared by suppliers counts for each of them: it is only an estimate). Kits: the bags, or
+    the retainer-inclusive count when it is higher. Suppliers missing from the stored accounts are left out."""
+    wanted = set(supplier_cids or [])
+    result = []
+    for chars in accounts.values():
+        for c in chars:
+            if c['cid'] not in wanted:
+                continue
+            info = stock.get(c['cid']) or {}
+            credits = info.get('fcCredits') or 0
+            tanks = int(c.get('ceruleum') or 0) + int(credits) // CREDITS_PER_TANK
+            kits = max(int(c.get('repairKits') or 0), int(info.get('kitsWithRetainers') or 0))
+            result.append({'cid': c['cid'], 'tanks': tanks, 'kits': kits})
+    return sorted(result, key=lambda e: e['cid'])
+
+
 def supplier_stock(fleet_manager):
     """Per character content id: its FC, that FC's latest credits, and repair kits including retainers.
 

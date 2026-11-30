@@ -212,6 +212,7 @@ def init_restock(app, socketio):
         in_background(AlertService().send_restock_notice, message, severity)
 
     relay = RestockRelay(emit, disconnect, AccountStore(), SettingsStore(), AuthRateLimiter())
+    relay.supplier_stock = _supplier_stock_for_runs
     runner = RestockRunner(relay, sleep=socketio.sleep, spawn=in_background, notify=notify)
     app.extensions[EXTENSION] = relay
     app.extensions[RUNNER_EXTENSION] = runner
@@ -283,3 +284,10 @@ def init_restock_scheduler(app, scheduler):
     except Exception:
         logger.exception('Could not schedule the stored restock entries at startup')
     return restock_scheduler
+
+
+def _supplier_stock_for_runs():
+    """supplier_stock() from Armada's own plugin data, for the supplier estimates a run starts with."""
+    from app.services import get_fleet_manager
+    from app.services.restock.selection import supplier_stock
+    return supplier_stock(get_fleet_manager())

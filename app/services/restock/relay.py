@@ -146,6 +146,9 @@ class RestockRelay:
         # ended without one; None when it finished)}; times are UTC ISO text. None before the
         # first job; kept after a job ends until the next one starts.
         self.progress = None
+        # Called (in an app context) when a run starts: supplier_stock()'s {cid: {fcId, fcCredits,
+        # kitsWithRetainers}}, from which start_run carries each supplier's estimated stock. None: send none.
+        self.supplier_stock = None
         self._last_heartbeat = 0.0
         self._restock_end_held = False
         self.lock = threading.RLock()  # held around every call into the relay (Socket.IO handlers, tick, runner)
@@ -351,9 +354,24 @@ class RestockRelay:
                      if n not in external and any(c['cid'] in supplier_cids for c in chars)}
         job = self._start(Job(id=uuid.uuid4().hex, kind='run', selection=cids, accounts=accounts,
                               suppliers=suppliers, reason=reason, started_at=self._clock()))
-        self._to_distributor({'type': 'start_run', 'selection': {'cids': sorted(cids)}, 'settings': settings,
-                              'reason': reason})
+        start = {'type': 'start_run', 'selection': {'cids': sorted(cids)}, 'settings': settings, 'reason': reason}
+        estimates = self._supplier_estimates(stored, external, supplier_cids)
+        if estimates is not None:
+            start['supplierStock'] = estimates
+        self._to_distributor(start)
         return job
+
+    def _supplier_estimates(self, stored, external, supplier_cids):
+        """Each (non-external) supplier's estimated stock for start_run; None when unknown or it fails."""
+        if self.supplier_stock is None:
+            return None
+        try:
+            from app.services.restock.selection import supplier_estimates
+            own = {n: chars for n, chars in stored.items() if n not in external}
+            return supplier_estimates(own, supplier_cids, self.supplier_stock() or {})
+        except Exception:
+            logger.exception('Could not estimate supplier stock; starting the run without it')
+            return None
 
     def begin_refresh(self, accounts, reason):
         """Starts a refresh of the given accounts (None: every launcher account). JobRejected when it cannot."""

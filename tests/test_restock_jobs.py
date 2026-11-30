@@ -201,3 +201,21 @@ def test_refresh_with_invalid_accounts_is_denied(wired, io):
     msg(wired, 'd1', 'armada', {'type': 'request_refresh', 'accounts': 'Other'})
     assert wired.job is None
     assert io.bodies('d1', 'request_denied')
+
+
+def test_start_run_carries_supplier_estimates_when_armada_has_stock(wired, io):
+    wired.supplier_stock = lambda: {5: {'fcId': 'fc', 'fcCredits': 1000, 'kitsWithRetainers': 50}}
+    wired.begin_run({1}, 'manual:admin')
+    [start] = io.bodies('d1', 'start_run')
+    assert {e['cid'] for e in start['supplierStock']} == {5, 6}
+    five = next(e for e in start['supplierStock'] if e['cid'] == 5)
+    assert five['tanks'] >= 10 and five['kits'] >= 50
+
+
+def test_start_run_still_sent_when_supplier_stock_fails(wired, io):
+    def broken():
+        raise RuntimeError('db down')
+    wired.supplier_stock = broken
+    wired.begin_run({1}, 'manual:admin')
+    [start] = io.bodies('d1', 'start_run')
+    assert 'supplierStock' not in start

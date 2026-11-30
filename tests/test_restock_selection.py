@@ -162,3 +162,19 @@ def test_fc_days_by_cid_maps_characters_to_fc_days():
             {'fc_id': '111', 'days_until_restock': 2.5},
             {'fc_id': '222', 'days_until_restock': None}]})
     assert fc_days_by_cid(fm) == {1: 2.5, 2: None}
+
+
+def test_supplier_estimates_add_fc_credits_and_retainer_kits_to_the_bags():
+    from app.services.restock.selection import supplier_estimates
+    accounts = {'main': [_char(1, tanks=0, kits=0), _char(9, tanks=500, kits=40), _char(10, tanks=200, kits=5)],
+                'alt': [_char(11, tanks=0, kits=7)]}
+    stock = {
+        9: {'fcId': 'fcA', 'fcCredits': 123_456, 'kitsWithRetainers': 940},
+        10: {'fcId': None, 'fcCredits': None, 'kitsWithRetainers': None},
+        11: {'fcId': 'fcB', 'fcCredits': 50_099, 'kitsWithRetainers': 3},   # stale lower than bags: bags win
+    }
+    assert supplier_estimates(accounts, [9, 10, 11, 404], stock) == [
+        {'cid': 9, 'tanks': 500 + 1234, 'kits': 940},
+        {'cid': 10, 'tanks': 200, 'kits': 5},
+        {'cid': 11, 'tanks': 500, 'kits': 7},
+    ]
