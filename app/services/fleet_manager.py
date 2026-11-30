@@ -583,6 +583,15 @@ class FleetManager:
             self._rebuild_dashboard()
         return self._cached_dashboard
 
+    def get_character_fc_ids(self) -> dict:
+        """Character id -> FC id (both str) from live fleet data; characters without an FC are left out."""
+        result = {}
+        for account in self.get_data():
+            for char in account.characters:
+                if char.fc_id and str(char.fc_id) != '0':
+                    result[str(char.cid)] = str(char.fc_id)
+        return result
+
     def get_character_region_counts(self) -> dict:
         """Per-account character counts by region and world (live snapshot).
 
