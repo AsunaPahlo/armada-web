@@ -93,7 +93,7 @@ class RestockRunner:
             elif not relay.launcher_connected():
                 failure = 'launcher offline'
             elif account is None:
-                failure = 'no distributor key'
+                failure = 'no distributor chosen'
             if failure is None:
                 self.busy, self._abort = True, False
                 timeout = 60.0 * (settings.get('stepTimeoutMinutes') or DEFAULT_STEP_TIMEOUT_MINUTES)

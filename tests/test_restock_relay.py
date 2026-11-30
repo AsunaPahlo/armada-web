@@ -112,7 +112,8 @@ def test_worker_disconnect_sends_presence_offline_to_distributor(relay, io, keys
 
 
 def test_distributor_presence_sent_to_workers_on_connect_and_disconnect(relay, io, keys):
-    connect(relay, 'w1', keys['worker'])
+    # A friend's (external) client is never a distributor itself, so it sees the own clients come and go.
+    connect(relay, 'w1', keys['friend'])
     assert io.bodies('w1', 'distributor_presence') == [{'type': 'distributor_presence', 'online': False}]
     connect(relay, 'd1', keys['dist'])
     relay.on_disconnect('d1')

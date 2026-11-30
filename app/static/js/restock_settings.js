@@ -100,8 +100,8 @@
         renderDistributors() {
             const list = document.getElementById('distributor-list');
             if (this.distributors.length === 0) {
-                list.innerHTML = '<li class="list-group-item text-muted">None yet: runs use whoever is logged in on ' +
-                    'the distributor\'s client</li>';
+                list.innerHTML = '<li class="list-group-item text-muted">None yet: tick a character in the ' +
+                    'Distributor column</li>';
                 return;
             }
             list.innerHTML = this.distributors.map((d, i) => {
@@ -110,7 +110,7 @@
                 return `<li class="list-group-item d-flex align-items-center gap-2 px-0">
                     <span class="badge bg-secondary">${SettingsPage.regionOf(world, this.worlds)}</span>
                     <span class="flex-grow-1">${esc(d.name)} <span class="text-muted small">${esc(d.account)}</span>
-                        ${noKey ? '<span class="badge bg-warning text-dark" title="Create a distributor key for this account">no key</span>' : ''}</span>
+                        ${noKey ? '<span class="badge bg-warning text-dark" title="Create a client key for this account">no key</span>' : ''}</span>
                     <span class="btn-group btn-group-sm">
                         <button class="btn btn-outline-secondary" data-move="${i}" data-dir="-1" ${i === 0 ? 'disabled' : ''} title="Earlier"><i class="bi bi-arrow-up"></i></button>
                         <button class="btn btn-outline-secondary" data-move="${i}" data-dir="1" ${i === this.distributors.length - 1 ? 'disabled' : ''} title="Later"><i class="bi bi-arrow-down"></i></button>
@@ -235,7 +235,7 @@
                 <td class="text-center"><input class="form-check-input" type="checkbox" data-cid="${esc(r.cid)}"
                     data-flag="distributor" ${this.distributors.some(d => d.cid === r.cid) ? 'checked' : ''}
                     ${this.distributorAccounts.has(r.account) ? ''
-                        : 'disabled title="Only characters on an account with a distributor key"'}></td>
+                        : 'disabled title="Only characters on your own accounts with a client key"'}></td>
                 <td>${override(r, 'tanks', this.globalTarget('tanks'))}</td>
                 <td>${override(r, 'kits', this.globalTarget('kits'))}</td>
             </tr>`).join('') ||

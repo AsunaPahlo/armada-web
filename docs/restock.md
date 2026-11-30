@@ -25,14 +25,16 @@ Restart Armada. Admins then get **Restock Keys** in their user menu.
 Create one key per client on **Restock Keys**. The key decides who the client is:
 
 - **Launcher**: Harbormaster on the game PC (its `ARMADA_KEY`). Not tied to an account.
-- **Distributor**: a distributor client's plugin. Set the account nickname its client runs on (as named in Harbormaster's `config.json`).
-  The client is also the worker for that account: its characters are reported, served and can supply like any
-  worker's (never by a distributor on the same account). Do not also give that account a Worker key.
-- **Worker**: one per account's plugin, with that account's nickname. Tick **External** for a friend's account:
-  it is only restocked when ticked for a manual run, never used as a supplier, and never in scheduled runs.
+- **Client**: one per account's plugin, with that account's nickname (as named in Harbormaster's `config.json`).
+  The client is its account's worker (it reports its characters and carries out orders) and a possible distributor:
+  it distributes when a run section is for one of its characters on the Settings page's Distributors list. Tick
+  **External** for a friend's account: it is only restocked when ticked for a manual run, never used as a supplier,
+  never a distributor, and never in scheduled runs.
 
-A key is shown once. Revoking it disconnects its client immediately. One client per account (worker or distributor) and one launcher can be
-connected at a time, so several distributor clients can be connected, one per account; a client reconnecting with the same key replaces its old connection.
+Distributor keys made before keys were unified keep working, as client keys (shown as "Client"). A key is shown once.
+Revoking it disconnects its client immediately; revoked keys are hidden on the Keys page behind **Show revoked**
+(they are kept: a revoked friend's key still marks its account as a friend's). One client per account and one
+launcher can be connected at a time; a client reconnecting with the same key replaces its old connection.
 
 ## The pages
 
@@ -76,9 +78,9 @@ Suppliers, and per-character target overrides. **Save and send to distributor** 
 distributor's plugin at once; when the distributor is not connected the page says "Saved; sent when the distributor
 connects", and they are sent as soon as it authenticates.
 
-**Distributors and regions.** The Distributors list holds every distributor character in run order. Add one with
-the "Use this character as the distributor" button in its client, or tick it in the Distributor column (offered
-for accounts that have a Distributor key); remove or reorder them here. With two or more, a run is split into
+**Distributors and regions.** The Distributors list holds every distributor character in run order. Tick them in the
+Distributor column (offered for your own accounts with a client key); remove or reorder them here. A run needs at
+least one (a setup from before the list keeps its single distributor character). With two or more, a run is split into
 *sections*: each submarine alt goes to the distributor that meets it most easily (same region first, then one whose
 region can travel to the alt's, then one the alt can travel to, then a meeting world both can reach), and the
 distributors run their sections one after another, each on its own client (Armada launches a section's client
@@ -114,19 +116,21 @@ Create and revoke the restock keys (see above).
 
 ## Unattended runs
 
-When you press **Restock now** or a schedule entry fires and the distributor is not connected, Armada does the
-launching itself, through the launcher:
+When you press **Restock now** or a schedule entry fires and no own client is connected, Armada does the launching
+itself, through the launcher:
 
-1. It checks that the settings are stored, the launcher is connected and a Distributor key exists.
-2. It puts the launcher into restock mode and asks it for the distributor account's status.
-3. If that client is not running, it asks the launcher to launch it. The account is the **Distributor key's
-   account nickname**, which must be the same as the account's `nickname` in Harbormaster's `config.json`.
+1. It checks that the settings are stored, the launcher is connected and a distributor is chosen.
+2. It puts the launcher into restock mode and asks it for the status of the account the run's first section runs on
+   (its distributor character's account).
+3. If that client is not running, it asks the launcher to launch it. The account nickname must be the same as the
+   account's `nickname` in Harbormaster's `config.json`. A later section whose client is not connected is launched
+   the same way when its turn comes.
 4. It waits up to the settings' step timeout (default 5 minutes) for the distributor's plugin to connect, then
    starts the run.
 5. When the run ends, it closes the distributor's client **only if Armada launched it**, then ends restock mode.
 
 If a step fails (launcher offline, the launch is refused, the distributor never connects, no settings or no
-distributor key), Armada closes anything it launched, ends restock mode and sends an alert, "Restock could not
+distributor chosen), Armada closes anything it launched, ends restock mode and sends an alert, "Restock could not
 start: ...". Aborting the start yourself while it waits does the same clean-up and only sends "Restock aborted"
 (info). If the launcher does not answer the close within a minute, the alert says the client "was not closed: no
 answer yet": the close may still happen later, so check before closing it by hand.

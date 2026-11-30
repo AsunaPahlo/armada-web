@@ -80,13 +80,15 @@ def test_distributor_and_worker_order_result_round_trip_over_socketio(enabled, k
 
     dist.disconnect(namespace=NS)
     assert relay.job is None
-    presence = [r['args'][0]['body'] for r in received(worker, 'msg')]
-    assert presence == [{'type': 'distributor_presence', 'online': False}]
+    # The worker's own client is a possible distributor too: offline for the run's distributor, then online again.
+    presence = [r['args'][0]['body'] for r in received(worker, 'msg')
+                if r['args'][0]['body']['type'] == 'distributor_presence']
+    assert presence[0] == {'type': 'distributor_presence', 'online': False}
 
 
 def test_seq_over_socketio_numbers_every_event_in_order(enabled, keys):
     worker = client_for(enabled)
-    worker.emit('auth', {'key': keys['worker']}, namespace=NS)
+    worker.emit('auth', {'key': keys['friend']}, namespace=NS)  # a friend's client: worker only
     dist = client_for(enabled)
     dist.emit('auth', {'key': keys['dist']}, namespace=NS)
     got = [(r['name'], r['args'][0].get('seq')) for r in raw_received(worker)]

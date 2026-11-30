@@ -115,7 +115,8 @@ def test_distributor_disconnect_mid_job_ends_job_and_clears_pending(wired, io):
     assert wired.job is None
     assert wired.pending == {}
     assert launcher_kinds(io) == ['restock_end']
-    assert io.bodies('w1', 'distributor_presence') == [{'type': 'distributor_presence', 'online': False}]
+    # Offline first (a worker the run paused restores multi-mode); w1 is itself an own client, so online again.
+    assert io.bodies('w1', 'distributor_presence')[0] == {'type': 'distributor_presence', 'online': False}
 
 
 def test_heartbeat_sent_every_60_seconds_during_job_only(wired, io, clock):

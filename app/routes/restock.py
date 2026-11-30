@@ -203,9 +203,11 @@ def _page_settings(settings):
 
 
 def _distributor_accounts():
-    """The accounts that have a (non-revoked) distributor key: where a distributor character can run."""
+    """The accounts with a live own (not a friend's) client key: where a distributor character can run."""
     from app.models.restock import RestockKey
-    return sorted({k.account for k in RestockKey.query.filter_by(role='distributor', revoked_at=None).all()})
+    keys = RestockKey.query.filter(RestockKey.role.in_(('worker', 'distributor')),
+                                   RestockKey.revoked_at.is_(None), RestockKey.external.is_(False)).all()
+    return sorted({k.account for k in keys})
 
 
 def _worlds_by_region():
@@ -383,7 +385,11 @@ def keys():
     """Key management page."""
     all_keys = RestockKey.query.order_by(RestockKey.created_at.desc()).all()
     live = {(c['key_name'], c['role'], c['account']) for c in get_relay().connected()}
-    return render_template('restock/keys.html', keys=all_keys, roles=ROLES, live=live,
+    # A client key is a worker key: every own client is a worker and can be a distributor (Armada's list decides).
+    # Distributor keys made before still work, as client keys.
+    roles = [('worker', 'Client'), ('launcher', 'Launcher')]
+    revoked = sum(1 for k in all_keys if k.revoked_at)
+    return render_template('restock/keys.html', keys=all_keys, roles=roles, live=live, revoked_count=revoked,
                            public_url=current_app.config.get('PUBLIC_URL', ''))
 
 

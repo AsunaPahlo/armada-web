@@ -167,6 +167,7 @@ class RestockRelay:
         # connected; it launches the client and then calls start_section or skip_section. None: such a section is
         # skipped.
         self.section_client_needed = None
+        self._presence_sent = False  # the distributor_presence last broadcast to the workers
         self._last_heartbeat = 0.0
         self._restock_end_held = False
         self.lock = threading.RLock()  # held around every call into the relay (Socket.IO handlers, tick, runner)
@@ -290,18 +291,18 @@ class RestockRelay:
         self._emit(sid, 'auth_ok', {'role': key.role, 'account': key.account, 'external': key.external})
         logger.info(f"Authenticated {key.name} ({key.role}{' ' + key.account if key.account else ''})")
 
-        if key.role == 'worker':
+        if key.role in ('worker', 'distributor'):
+            # A client: its account's worker and, unless it is a friend's (external), a possible distributor (the
+            # settings' Distributors list decides which characters distribute). A worker key and a distributor key
+            # (made before keys were unified) are the same.
             self._workers[key.account] = sid
-            self._send(sid, key.account, {'type': 'distributor_presence', 'online': self.connected_distributor()})
-            self._to_distributors({'type': 'presence', 'account': key.account, 'online': True})
-        elif key.role == 'distributor':
-            # The distributor's client is also the worker for its own account.
-            self._distributors[key.account] = sid
-            self._workers[key.account] = sid
-            self._send(sid, 'distributor', {'type': 'accounts_snapshot', 'accounts': self._snapshot()})
-            self.push_settings(sid)
+            if not key.external:
+                self._distributors[key.account] = sid
+                self._send(sid, 'distributor', {'type': 'accounts_snapshot', 'accounts': self._snapshot()})
+                self.push_settings(sid)
             self._to_distributors({'type': 'presence', 'account': key.account, 'online': True}, but=sid)
-            self._to_workers({'type': 'distributor_presence', 'online': True})
+            if not self._sync_presence():  # a change goes to every worker, this one included
+                self._send(sid, key.account, {'type': 'distributor_presence', 'online': self._presence_online()})
         elif key.role == 'launcher':
             self._launcher = sid
             self._on_launcher_connected()
@@ -328,11 +329,15 @@ class RestockRelay:
             del self._workers[conn.account]
             self._fail_pending(conn.account, f'Worker {conn.account} disconnected', conn.account)
             self._to_distributors({'type': 'presence', 'account': conn.account, 'online': False})
-        if conn.role == 'distributor' and self._distributors.get(conn.account) == sid:
+        if self._distributors.get(conn.account) == sid:
             del self._distributors[conn.account]
-            self._on_distributor_lost(sid)
-            if not self._distributors:
+            if self.job is not None and self.job.distributor_sid == sid:
+                # The distributor doing the job dropped: workers it paused restore multi-mode on "offline", even
+                # when another client is still connected (and so presence is online again once the job moves on).
+                self._presence_sent = False
                 self._to_workers({'type': 'distributor_presence', 'online': False})
+            self._on_distributor_lost(sid)
+            self._sync_presence()
         elif conn.role == 'launcher' and self._launcher == sid:
             self._launcher = None
             self._fail_pending('launcher', 'Launcher disconnected', 'launcher')
@@ -383,6 +388,8 @@ class RestockRelay:
                      if n not in external and any(c['cid'] in supplier_cids for c in chars)}
         characters = {c['cid']: {**c, 'account': n} for n, chars in stored.items() for c in chars}
         sections, unreachable = self._plan_sections(settings, cids, characters)
+        if sections and self._section_account(sections[0]) is None:
+            raise JobRejected('No distributor chosen: tick a distributor character on the Settings page')
         job = self._start(Job(id=uuid.uuid4().hex, kind='run', selection=cids, accounts=accounts,
                               suppliers=suppliers, reason=reason, started_at=self._clock(), sections=sections,
                               settings=settings, characters=characters,
@@ -436,10 +443,11 @@ class RestockRelay:
                 'cids': len(sec['cids']), 'state': sec['state'], 'stoppedReason': sec['stoppedReason']}
 
     def _section_account(self, sec):
-        """The account whose client runs the section: its distributor's, or (no distributor named) any connected."""
+        """The account whose client runs the section: its distributor's, or (no distributor named: a setup from
+        before the distributor list) the client with a distributor key."""
         if sec['distributor'] is not None:
             return sec['distributor']['account']
-        return next(iter(self._distributors), None) or self.distributor_account()
+        return self._legacy_distributor_account()
 
     def _advance(self, job):
         """Starts the run's next section, or ends the run with the combined report after the last one."""
@@ -447,6 +455,7 @@ class RestockRelay:
             return
         job.distributor_sid = None
         self.pending.clear()
+        self._sync_presence()
         index = job.section + 1
         if job.aborting:
             for sec in job.sections[index:]:
@@ -475,6 +484,7 @@ class RestockRelay:
         account = self._section_account(sec)
         sid = self._distributors[account]
         job.distributor_sid = sid
+        self._sync_presence()
         sec['state'] = 'running'
         self._section_changed(job, index)
         # One section is today's single-distributor run: the stored settings exactly as stored. Several: with the
@@ -669,6 +679,7 @@ class RestockRelay:
                     f"suppliers {sorted(job.suppliers)}")
         self._progress_changed()
         self._launcher_command('restock_begin')
+        self._sync_presence()
         return job
 
     def _end_job(self, kind=None, report=None, reason_text=''):
@@ -688,6 +699,7 @@ class RestockRelay:
         # A hook closing a client calls hold_restock_end() and ends restock mode itself once the launcher has
         # answered the close (the launcher refuses a close outside restock mode).
         self._restock_end_held = False
+        self._sync_presence()
         self._call(self._job_end_hooks, job, kind or job.kind, report, reason_text)
         if not self._restock_end_held:
             self._launcher_command('restock_end')
@@ -748,10 +760,21 @@ class RestockRelay:
         if settings is None:
             return None
         from app.services.restock.settings import with_regional_defaults
-        return with_regional_defaults(settings, self._legacy_distributor_account())
+        return with_regional_defaults(settings, self._legacy_distributor_account(settings.get('distributorCid')))
 
-    def _legacy_distributor_account(self):
-        """The account a stored single distributor character runs on: the newest non-revoked distributor key's."""
+    def _legacy_distributor_account(self, cid=None):
+        """
+        The account a distributor from before the distributor list runs on: the account Armada stores the character
+        `cid` under, else a connected client with a distributor key, else the newest non-revoked distributor key's.
+        None when there is none.
+        """
+        if cid is not None:
+            for account, chars in self.accounts.all().items():
+                if any(c.get('cid') == cid for c in chars):
+                    return account
+        for conn in self._conns.values():
+            if conn.authed and conn.role == 'distributor' and self._distributors.get(conn.account) == conn.sid:
+                return conn.account
         key = (RestockKey.query.filter_by(role='distributor', revoked_at=None)
                .order_by(RestockKey.created_at.desc(), RestockKey.id.desc()).first())
         return key.account if key else None
@@ -767,7 +790,8 @@ class RestockRelay:
             return
         from app.services.restock.settings import with_regional_defaults
         entry = {'cid': cid, 'name': f'{name}@{world}', 'account': conn.account}
-        listed = with_regional_defaults(settings, self._legacy_distributor_account())['distributors']
+        listed = with_regional_defaults(
+            settings, self._legacy_distributor_account(settings.get('distributorCid')))['distributors']
         if any(d['cid'] == cid for d in listed):
             listed = [entry if d['cid'] == cid else d for d in listed]
         else:
@@ -792,9 +816,11 @@ class RestockRelay:
         body, to = envelope['body'], envelope['to']
         handler = {'worker': self._from_worker, 'distributor': self._from_distributor,
                    'launcher': self._from_launcher}[conn.role]
-        if conn.role == 'distributor' and ((to == 'armada' and body['type'] in ('hello', 'chars', 'hb'))
-                                           or (to == 'distributor' and body['type'] == 'result')):
-            handler = self._from_worker  # the distributor's client speaking as its account's worker
+        if conn.role in ('worker', 'distributor'):
+            # A client speaks as its account's worker, or (an own client) as a distributor.
+            as_worker = (conn.external or (to == 'armada' and body['type'] in ('hello', 'chars', 'hb'))
+                         or (to == 'distributor' and body['type'] == 'result'))
+            handler = self._from_worker if as_worker else self._from_distributor
         handler(conn, envelope['id'], to, body)
 
     def _from_worker(self, conn, id, to, body):
@@ -1059,6 +1085,23 @@ class RestockRelay:
 
     def _send(self, sid, to, body, id=None, sender='armada'):
         self._emit(sid, 'msg', {'id': id or uuid.uuid4().hex, 'to': to, 'from': sender, 'body': body})
+
+    def _presence_online(self):
+        """What workers are told as distributor_presence: during a job, whether the distributor doing it (its
+        current section) is connected; otherwise whether any own client (a possible distributor) is."""
+        if self.job is not None and self.job.distributor_sid is not None:
+            return self.job.distributor_sid in self._conns
+        # Between a job's sections (or before its first starts) nobody holds the workers: no change to report.
+        return bool(self._distributors) or (self.job is not None and self._presence_sent)
+
+    def _sync_presence(self):
+        """Tells every worker when distributor_presence changed (a paused worker restores multi-mode on offline)."""
+        online = self._presence_online()
+        if online == self._presence_sent:
+            return False
+        self._presence_sent = online
+        self._to_workers({'type': 'distributor_presence', 'online': online})
+        return True
 
     def _to_job_distributor(self, body):
         """To the distributor doing the active job (its current section)."""
