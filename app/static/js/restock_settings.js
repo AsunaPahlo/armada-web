@@ -100,14 +100,14 @@
         renderDistributors() {
             const list = document.getElementById('distributor-list');
             if (this.distributors.length === 0) {
-                list.innerHTML = '<li class="list-group-item text-muted">None yet: tick a character in the ' +
+                list.innerHTML = '<li class="list-group-item bg-transparent text-muted border-secondary">None yet: tick a character in the ' +
                     'Distributor column</li>';
                 return;
             }
             list.innerHTML = this.distributors.map((d, i) => {
                 const world = d.name.split('@').pop();
                 const noKey = !this.distributorAccounts.has(d.account);
-                return `<li class="list-group-item d-flex align-items-center gap-2 px-0">
+                return `<li class="list-group-item bg-transparent text-light border-secondary d-flex align-items-center gap-2 px-0">
                     <span class="badge bg-secondary">${SettingsPage.regionOf(world, this.worlds)}</span>
                     <span class="flex-grow-1">${esc(d.name)} <span class="text-muted small">${esc(d.account)}</span>
                         ${noKey ? '<span class="badge bg-warning text-dark" title="Create a client key for this account">no key</span>' : ''}</span>
