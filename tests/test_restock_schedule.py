@@ -188,6 +188,6 @@ def test_init_restock_scheduler_wires_rows_and_syncs(app, db, relay):
     aps = BackgroundScheduler()
     made = init_restock_scheduler(app, aps)
     assert get_restock_scheduler() is made
-    assert [j.id for j in aps.get_jobs()] == [f'restock-{e.id}']
+    assert sorted(j.id for j in aps.get_jobs()) == sorted([f'restock-{e.id}', 'restock_harbormaster_watch'])
     made.fire(e.id)
     assert app.extensions[RUNNER_EXTENSION].calls[0]['cids'] == {1}
