@@ -164,3 +164,10 @@ def test_create_key_offers_client_and_launcher_only(admin):
     page = admin.get('/restock/keys').get_data(as_text=True)
     options = re.findall(r'<option value="(\w+)">([^<]+)</option>', page)
     assert options == [('worker', 'Client'), ('launcher', 'Launcher')]
+
+
+def test_keys_page_has_the_restock_page_switcher(admin):
+    page = admin.get('/restock/keys').get_data(as_text=True)
+    assert 'aria-label="Restock pages"' in page
+    for href in ('/restock/', '/restock/settings', '/restock/schedule'):
+        assert f'href="{href}"' in page
