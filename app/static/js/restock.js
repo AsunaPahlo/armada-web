@@ -33,6 +33,14 @@
         return `restock-level-${level}`;
     }
 
+    /** Days until restock, coloured like the dashboard (red under 7, yellow under 14); '-' when unknown. */
+    function fmtDays(days, limiting) {
+        if (days === null || days === undefined) return '<span class="text-muted">-</span>';
+        const cls = days < 7 ? 'text-danger' : days < 14 ? 'text-warning' : 'text-success';
+        const title = limiting ? ` title="${esc(limiting)} runs out first"` : '';
+        return `<span class="${cls}"${title}>${days}d</span>`;
+    }
+
     function fmtNumber(n) {
         return Number(n || 0).toLocaleString();
     }
@@ -413,7 +421,7 @@
             const body = document.getElementById('restock-rows');
             const rows = this.state.rows;
             if (rows.length === 0) {
-                body.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4">No characters reported yet. ' +
+                body.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4">No characters reported yet. ' +
                     'Workers report their characters when they connect; use Refresh to ask them.</td></tr>';
                 this.renderSelection();
                 document.getElementById('filter-summary').textContent = '';
@@ -445,6 +453,7 @@
                             ${account.online ? 'online' : 'offline'}</span>
                         ${account.external ? '<span class="badge bg-info text-dark ms-1">friend</span>' : ''}
                         <span class="text-muted small ms-2">${ticked}/${tickable.length} selected</span></td>
+                    <td class="text-end" title="Soonest of this account's characters">${fmtDays(account.restockDays)}</td>
                     <td class="text-end">${account.external ? '' : `<button class="btn btn-sm btn-outline-info py-0"
                         data-refresh="${esc(name)}" ${active || !this.state.online.distributor ? 'disabled' : ''}
                         title="Refresh this account"><i class="bi bi-arrow-repeat"></i></button>`}</td>
@@ -453,7 +462,7 @@
                 for (const r of members) html += this.rowHtml(r);
             }
             body.innerHTML = html ||
-                '<tr><td colspan="6" class="text-center text-muted py-4">No characters match the filters.</td></tr>';
+                '<tr><td colspan="7" class="text-center text-muted py-4">No characters match the filters.</td></tr>';
             for (const box of body.querySelectorAll('input[data-group]')) {
                 const name = box.dataset.group;
                 const tickable = (groups.get(name) || []).filter(r => !r.supplier);
@@ -481,6 +490,7 @@
                 <td><span class="badge bg-dark border">${esc(r.region)}</span></td>
                 <td class="text-end">${stock(r.ceruleum, r.targetTanks, r.tankLevel)}</td>
                 <td class="text-end">${stock(r.repairKits, r.targetKits, r.kitLevel)}</td>
+                <td class="text-end">${fmtDays(r.restockDays, r.restockLimit)}</td>
                 <td class="text-end">${badges.join(' ')}</td>
             </tr>`;
         }

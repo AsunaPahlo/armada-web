@@ -415,3 +415,25 @@ def test_settings_and_schedule_pages_render(admin, stocked):
     assert 'js/restock_settings.js' in settings and 'Limsa Lominsa' in settings
     schedule = admin.get('/restock/schedule').get_data(as_text=True)
     assert 'js/restock_settings.js' in schedule and 'schedule-form' in schedule
+
+
+def test_state_api_shows_restock_days_per_character_and_soonest_per_account(admin, stocked, monkeypatch):
+    import app.routes.restock as routes
+    monkeypatch.setattr(routes, '_fc_restock', lambda: {1: {'days': 9.5, 'limiting': 'Repair Kits'},
+                                                        BIG: {'days': 3.2, 'limiting': 'Ceruleum'},
+                                                        5: {'days': None, 'limiting': None}})
+    data = admin.get('/restock/api/state').get_json()
+    rows = {r['cid']: r for r in data['rows']}
+    assert (rows[str(BIG)]['restockDays'], rows[str(BIG)]['restockLimit']) == (3.2, 'Ceruleum')
+    assert rows['5']['restockDays'] is None and rows['7']['restockDays'] is None
+    accounts = {a['name']: a for a in data['accounts']}
+    assert accounts['ThePahlos']['restockDays'] == 3.2
+    assert accounts['FriendAcct']['restockDays'] is None
+
+
+def test_state_api_survives_fc_restock_failure(admin, stocked, monkeypatch):
+    import app.routes.restock as routes
+    import app.services.restock.selection as selection
+    monkeypatch.setattr(selection, 'fc_restock_by_cid', lambda fm: 1 / 0)
+    assert routes._fc_restock() == {}
+    assert admin.get('/restock/api/state').status_code == 200

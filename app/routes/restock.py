@@ -33,6 +33,17 @@ def _supplier_stock():
         return {}
 
 
+def _fc_restock():
+    """Days until restock (and what runs out first) per character, as the dashboard shows them; {} if unavailable."""
+    try:
+        from app.services import get_fleet_manager
+        return selection.fc_restock_by_cid(get_fleet_manager())
+    except Exception:
+        from app.utils.logging import get_logger
+        get_logger('Restock').exception('Could not read the FC days until restock')
+        return {}
+
+
 @restock_bp.before_request
 def _feature_enabled():
     if not current_app.config.get('RESTOCK_ENABLED'):
@@ -69,8 +80,9 @@ def _rows(relay):
     return rows, settings is not None
 
 
-def _page_row(row):
-    return {**row, 'cid': str(row['cid'])}
+def _page_row(row, restock=None):
+    days = (restock or {}).get(row['cid']) or {}
+    return {**row, 'cid': str(row['cid']), 'restockDays': days.get('days'), 'restockLimit': days.get('limiting')}
 
 
 def _page_run(run):
@@ -81,11 +93,18 @@ def _page_run(run):
     return data
 
 
-def _accounts(rows):
+def _soonest(days):
+    days = [d for d in days if d is not None]
+    return min(days) if days else None
+
+
+def _accounts(rows, restock):
     names = sorted({r['account'] for r in rows})
     by_name = {n: [r for r in rows if r['account'] == n] for n in names}
     return [{'name': n, 'external': by_name[n][0]['external'], 'online': by_name[n][0]['online'],
-             'characters': len(by_name[n])} for n in names]
+             'characters': len(by_name[n]),
+             'restockDays': _soonest((restock.get(r['cid']) or {}).get('days') for r in by_name[n])}
+            for n in names]
 
 
 def _user_reason():
@@ -107,6 +126,7 @@ def api_state():
     """Everything the Restock page shows. Content ids are strings."""
     relay, runner = get_relay(), get_runner()
     stock = _supplier_stock()  # outside the relay lock: it reads the database and fleet data
+    restock = _fc_restock()
     with relay.lock:
         rows, settings_stored = _rows(relay)
         text, busy = relay.status
@@ -120,8 +140,8 @@ def api_state():
             'job': {'id': job.id, 'kind': job.kind, 'reason': job.reason} if job else None,
             'progress': page_progress(relay.progress),
             'starting': runner.busy,
-            'accounts': _accounts(rows),
-            'rows': [_page_row(r) for r in rows],
+            'accounts': _accounts(rows, restock),
+            'rows': [_page_row(r, restock) for r in rows],
             'supply': supply_check(rows, select_included(rows), stock),
         }
     runs = RestockRun.query.order_by(RestockRun.ended_at.desc(), RestockRun.id.desc()).limit(RECENT_RUNS).all()

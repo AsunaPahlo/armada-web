@@ -178,3 +178,14 @@ def test_supplier_estimates_add_fc_credits_and_retainer_kits_to_the_bags():
         {'cid': 10, 'tanks': 200, 'kits': 5},
         {'cid': 11, 'tanks': 500, 'kits': 7},
     ]
+
+
+def test_fc_restock_by_cid_carries_days_and_the_limiting_resource():
+    from app.services.restock.selection import fc_restock_by_cid
+    chars = [SimpleNamespace(cid=1, fc_id=111), SimpleNamespace(cid=2, fc_id=222), SimpleNamespace(cid=3, fc_id=0)]
+    fm = SimpleNamespace(
+        get_data=lambda: [SimpleNamespace(characters=chars)],
+        get_dashboard_data=lambda: {'fc_summaries': [
+            {'fc_id': '111', 'days_until_restock': 2.5, 'limiting_resource': 'Ceruleum'},
+            {'fc_id': '222', 'days_until_restock': None}]})
+    assert fc_restock_by_cid(fm) == {1: {'days': 2.5, 'limiting': 'Ceruleum'}, 2: {'days': None, 'limiting': None}}

@@ -183,22 +183,28 @@ def supplier_stock(fleet_manager):
     return result
 
 
-def fc_days_by_cid(fleet_manager):
-    """Each character's FC days until restock, from Armada's own plugin data. Characters without an FC are left out."""
-    days_by_fc = {str(fc['fc_id']): fc.get('days_until_restock')
-                  for fc in fleet_manager.get_dashboard_data().get('fc_summaries', [])}
+def fc_restock_by_cid(fleet_manager):
+    """Each character's FC days until restock and what runs out first ({cid: {'days', 'limiting'}}), from Armada's
+    own plugin data, as the dashboard shows them. Characters without an FC are left out."""
+    by_fc = {str(fc['fc_id']): {'days': fc.get('days_until_restock'), 'limiting': fc.get('limiting_resource')}
+             for fc in fleet_manager.get_dashboard_data().get('fc_summaries', [])}
     result = {}
     bad = []
     for account in fleet_manager.get_data():
         for char in account.characters:
             fc_id = str(char.fc_id) if char.fc_id else ''
-            if fc_id and fc_id != '0' and fc_id in days_by_fc:
+            if fc_id and fc_id != '0' and fc_id in by_fc:
                 try:
                     cid = int(char.cid)
                 except (TypeError, ValueError):
                     bad.append(char.cid)
                     continue
-                result[cid] = days_by_fc[fc_id]
+                result[cid] = by_fc[fc_id]
     if bad:  # one bad character must not stop a forecast-mode schedule for everyone else
         logger.warning(f'FC days: skipped {len(bad)} characters with an invalid content id: {bad[:5]!r}')
     return result
+
+
+def fc_days_by_cid(fleet_manager):
+    """Each character's FC days until restock, from Armada's own plugin data. Characters without an FC are left out."""
+    return {cid: v['days'] for cid, v in fc_restock_by_cid(fleet_manager).items()}
