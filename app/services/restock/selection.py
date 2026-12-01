@@ -43,11 +43,12 @@ def character_rows(accounts, settings, external, online):
 
 
 def _eligible(row):
-    return row['included'] and row['hasSubmarines'] and not row['supplier'] and not row['external']
+    # A supplier with submarines is restocked too: the plugin has it top itself up from its own stock first
+    return row['included'] and row['hasSubmarines'] and not row['external']
 
 
 def select_included(rows):
-    """Content ids of included characters that have submarines and are neither suppliers nor external."""
+    """Content ids of included characters that have submarines and are not external (suppliers included)."""
     return {r['cid'] for r in rows if _eligible(r)}
 
 
@@ -99,6 +100,8 @@ def supply_check(rows, selection, stock=None):
             kits += max(0, max(r['repairKits'], int(with_retainers)) - keep_kits)
         else:
             kits += max(0, r['repairKits'] - keep_kits)
+    # A selected supplier tops itself up from its own stock (kept out of the supplier totals): not counted as need
+    chosen = [r for r in chosen if not r['supplier']]
     return {
         'needTanks': sum(max(0, r['targetTanks'] - r['ceruleum']) for r in chosen),
         'needKits': sum(max(0, r['targetKits'] - r['repairKits']) for r in chosen),
