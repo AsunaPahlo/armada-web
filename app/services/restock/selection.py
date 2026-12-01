@@ -75,23 +75,30 @@ def supply_check(rows, selection, stock=None):
 
     Tanks: what suppliers hold in their bags plus what their FCs' credits can buy (each FC once, since suppliers
     in one FC share its credits). Kits: bags, or bags plus retainers where the Armada plugin reports the supplier
-    (`stock`, from supplier_stock(); a reported total below the bag count is stale, so the bags win)."""
+    (`stock`, from supplier_stock(); a reported total below the bag count is stale, so the bags win).
+    A supplier with submarines keeps its own target (the plugin never hands that over): its kits count only above
+    its kit target, and keptTanks is what all such suppliers keep (subtracted from the tank total on the page)."""
     stock = stock or {}
     chosen = [r for r in rows if r['cid'] in selection]
     suppliers = [r for r in rows if r['supplier'] and not r['external']]
     credits_by_fc = {}
     kits = 0
     counted = 0
+    kept_tanks = kept_kits = 0
     for r in suppliers:
+        keep_tanks = r['targetTanks'] if r['hasSubmarines'] else 0
+        keep_kits = r['targetKits'] if r['hasSubmarines'] else 0
+        kept_tanks += keep_tanks
+        kept_kits += keep_kits
         info = stock.get(r['cid']) or {}
         if info.get('fcId') and info.get('fcCredits'):
             credits_by_fc[info['fcId']] = max(credits_by_fc.get(info['fcId'], 0), int(info['fcCredits']))
         with_retainers = info.get('kitsWithRetainers')
         if with_retainers is not None:
             counted += 1
-            kits += max(r['repairKits'], int(with_retainers))
+            kits += max(0, max(r['repairKits'], int(with_retainers)) - keep_kits)
         else:
-            kits += r['repairKits']
+            kits += max(0, r['repairKits'] - keep_kits)
     return {
         'needTanks': sum(max(0, r['targetTanks'] - r['ceruleum']) for r in chosen),
         'needKits': sum(max(0, r['targetKits'] - r['repairKits']) for r in chosen),
@@ -99,6 +106,8 @@ def supply_check(rows, selection, stock=None):
         'supplierKits': kits,
         'buyableTanks': sum(c // CREDITS_PER_TANK for c in credits_by_fc.values()),
         'fcCredits': sum(credits_by_fc.values()),
+        'keptTanks': kept_tanks,
+        'keptKits': kept_kits,
         'retainersCounted': counted,
         'suppliers': len(suppliers),
     }

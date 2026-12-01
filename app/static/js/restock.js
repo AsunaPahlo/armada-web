@@ -403,12 +403,18 @@
             // Supplier stock comes from the server: bag tanks + what FC credits buy (each FC once), and kits
             // including retainers where the Armada plugin reports the supplier.
             const s = this.state.supply || {};
+            // Suppliers with submarines keep their own target: the server already left their kept kits out
             const hold = {
                 bagTanks: s.supplierTanks || 0,
                 buyable: s.buyableTanks || 0,
                 kits: s.supplierKits || 0,
+                keptTanks: s.keptTanks || 0,
+                keptKits: s.keptKits || 0,
             };
-            const totalTanks = hold.bagTanks + hold.buyable;
+            const totalTanks = Math.max(0, hold.bagTanks + hold.buyable - hold.keptTanks);
+            const kept = hold.keptTanks || hold.keptKits
+                ? `; ${fmtNumber(hold.keptTanks)} tanks / ${fmtNumber(hold.keptKits)} kits kept for suppliers' own submarines`
+                : '';
             const retainers = !s.suppliers ? ''
                 : s.retainersCounted >= s.suppliers ? ' (incl. retainers)'
                 : ` (retainers counted for ${fmtNumber(s.retainersCounted || 0)} of ${fmtNumber(s.suppliers)} suppliers)`;
@@ -416,8 +422,8 @@
                 `Needed: <strong>${fmtNumber(need.tanks)}</strong> tanks / <strong>${fmtNumber(need.kits)}</strong> kits` +
                 ` — suppliers: <strong>${fmtNumber(totalTanks)}</strong> tanks` +
                 ` (${fmtNumber(hold.bagTanks)} held + ${fmtNumber(hold.buyable)} buyable with ` +
-                `${fmtNumber(s.fcCredits || 0)} FC credits)` +
-                ` / <strong>${fmtNumber(hold.kits)}</strong> kits${esc(retainers)}`;
+                `${fmtNumber(s.fcCredits || 0)} FC credits${hold.keptTanks ? ` − ${fmtNumber(hold.keptTanks)} kept` : ''})` +
+                ` / <strong>${fmtNumber(hold.kits)}</strong> kits${esc(retainers)}${esc(kept)}`;
             document.getElementById('supply-warning').classList.toggle(
                 'd-none', need.tanks <= totalTanks && need.kits <= hold.kits);
             this.renderStatus();
