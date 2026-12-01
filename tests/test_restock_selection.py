@@ -87,19 +87,32 @@ def test_schedule_forecast_mode_uses_fc_days_and_falls_back_to_below_target():
 def test_supply_check_sums():
     accounts = {
         'main': [_char(1, tanks=400, kits=90), _char(2, tanks=1200, kits=0), _char(3, tanks=0, kits=0),
-                 _char(9, tanks=3000, kits=250)],
-        'ext': [_char(8, tanks=7000, kits=700)],
+                 _char(9, tanks=3000, kits=250, subs=False)],
+        'ext': [_char(8, tanks=7000, kits=700, subs=False)],
     }
     settings = _settings(included=[1, 2], suppliers=[9, 8])
     rows = character_rows(accounts, settings, external={'ext'}, online=set())
     check = supply_check(rows, {1, 2})
     assert check == {'needTanks': 600, 'needKits': 110, 'supplierTanks': 3000, 'supplierKits': 250,
-                     'buyableTanks': 0, 'fcCredits': 0, 'retainersCounted': 0, 'suppliers': 1}
+                     'buyableTanks': 0, 'fcCredits': 0, 'keptTanks': 0, 'keptKits': 0, 'retainersCounted': 0,
+                     'suppliers': 1}
+
+
+def test_supply_check_suppliers_with_submarines_keep_their_own_target():
+    accounts = {'main': [_char(1), _char(9, tanks=3000, kits=250), _char(10, tanks=50, kits=40),
+                         _char(11, tanks=500, kits=60, subs=False)]}
+    settings = _settings(included=[1], suppliers=[9, 10, 11], overrides={'9': {'tanks': 2000, 'kits': None}})
+    rows = character_rows(accounts, settings, external=set(), online=set())
+    check = supply_check(rows, {1}, {9: {'kitsWithRetainers': 900}})
+    # 9 keeps 2000/100 (override), 10 keeps 1000/100 (more than it has: gives nothing), 11 has no subs: keeps nothing
+    assert (check['keptTanks'], check['keptKits']) == (3000, 200)
+    assert check['supplierKits'] == (900 - 100) + 0 + 60
+    assert check['supplierTanks'] == 3550  # bags as held; the page takes keptTanks off the total
 
 
 def test_supply_check_counts_fc_credits_once_per_fc_and_retainer_kits():
-    accounts = {'main': [_char(1, tanks=0, kits=0), _char(9, tanks=500, kits=40), _char(10, tanks=200, kits=5),
-                         _char(11, tanks=0, kits=7)]}
+    accounts = {'main': [_char(1, tanks=0, kits=0), _char(9, tanks=500, kits=40, subs=False),
+                         _char(10, tanks=200, kits=5, subs=False), _char(11, tanks=0, kits=7, subs=False)]}
     rows = character_rows(accounts, _settings(included=[1], suppliers=[9, 10, 11]), external=set(), online=set())
     stock = {
         9: {'fcId': 'fcA', 'fcCredits': 123_456, 'kitsWithRetainers': 940},   # retainers hold 900 more
