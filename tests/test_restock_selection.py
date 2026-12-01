@@ -50,23 +50,31 @@ def test_rows_region_from_home_world():
 
 def _mixed_rows():
     accounts = {
-        'main': [_char(1), _char(2), _char(3, subs=False), _char(4), _char(5)],
+        'main': [_char(1), _char(2), _char(3, subs=False), _char(4), _char(5), _char(8, subs=False)],
         'ext': [_char(6, tanks=5000, kits=500), _char(7)],
     }
-    settings = _settings(included=[1, 2, 3, 4, 6, 7], suppliers=[4])
+    settings = _settings(included=[1, 2, 3, 4, 6, 7, 8], suppliers=[4, 8])
     return character_rows(accounts, settings, external={'ext'}, online={'main'})
 
 
-def test_select_included_excludes_suppliers_external_and_no_subs():
-    # 3 has no subs, 4 is a supplier, 5 is not included, 6 and 7 are external
-    assert select_included(_mixed_rows()) == {1, 2}
+def test_select_included_excludes_external_and_no_subs_but_keeps_suppliers_with_subs():
+    # 3 has no subs, 4 is a supplier with subs (it tops itself up), 5 is not included, 6 and 7 are external,
+    # 8 is a supplier without subs
+    assert select_included(_mixed_rows()) == {1, 2, 4}
 
 
 def test_schedule_included_mode_never_selects_external():
     rows = _mixed_rows()
-    assert select_for_schedule(rows, 'included', None, {}) == {1, 2}
+    assert select_for_schedule(rows, 'included', None, {}) == {1, 2, 4}
     # even when forecasts mention external characters
-    assert select_for_schedule(rows, 'forecast', 10, {1: 99.0, 2: 99.0, 6: 0.0, 7: 0.0}) == set()
+    assert select_for_schedule(rows, 'forecast', 10, {1: 99.0, 2: 99.0, 4: 99.0, 6: 0.0, 7: 0.0}) == set()
+
+
+def test_supply_check_selected_supplier_is_not_counted_as_need():
+    accounts = {'main': [_char(1, tanks=0, kits=0), _char(9, tanks=10, kits=1)]}
+    rows = character_rows(accounts, _settings(included=[1, 9], suppliers=[9]), external=set(), online=set())
+    check = supply_check(rows, {1, 9})
+    assert (check['needTanks'], check['needKits']) == (1000, 100)  # only 1: 9 tops itself up from its own stock
 
 
 def test_schedule_forecast_mode_uses_fc_days_and_falls_back_to_below_target():

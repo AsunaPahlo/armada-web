@@ -203,11 +203,16 @@
         // --- selection ---
 
         static defaultTick(row) {
-            return row.included && row.hasSubmarines && !row.supplier && !row.external;
+            return row.included && row.hasSubmarines && !row.external;
+        }
+
+        // A supplier can be restocked when it has submarines (it tops itself up from its own stock first)
+        static tickable(row) {
+            return !row.supplier || row.hasSubmarines;
         }
 
         isTicked(row) {
-            if (row.supplier) return false;
+            if (!RestockPage.tickable(row)) return false;
             return this.ticks.has(row.cid) ? this.ticks.get(row.cid) : RestockPage.defaultTick(row);
         }
 
@@ -397,6 +402,7 @@
             document.getElementById('run-count').textContent = selected.length;
             const need = {tanks: 0, kits: 0};
             for (const r of selected) {
+                if (r.supplier) continue; // it tops itself up from its own stock, kept out of the supplier totals
                 need.tanks += Math.max(0, r.targetTanks - r.ceruleum);
                 need.kits += Math.max(0, r.targetKits - r.repairKits);
             }
@@ -454,7 +460,7 @@
                 shown += members.length;
                 const account = accounts.get(name) || {online: false, external: false};
                 const collapsed = this.collapsed.has(name);
-                const tickable = members.filter(r => !r.supplier);
+                const tickable = members.filter(RestockPage.tickable);
                 const ticked = tickable.filter(r => this.isTicked(r)).length;
                 const all = tickable.length > 0 && ticked === tickable.length;
                 html += `<tr class="restock-group-row ${collapsed ? 'collapsed' : ''}" data-account="${esc(name)}">
@@ -478,7 +484,7 @@
                 '<tr><td colspan="7" class="text-center text-muted py-4">No characters match the filters.</td></tr>';
             for (const box of body.querySelectorAll('input[data-group]')) {
                 const name = box.dataset.group;
-                const tickable = (groups.get(name) || []).filter(r => !r.supplier);
+                const tickable = (groups.get(name) || []).filter(RestockPage.tickable);
                 const ticked = tickable.filter(r => this.isTicked(r)).length;
                 box.indeterminate = ticked > 0 && ticked < tickable.length;
             }
@@ -498,7 +504,7 @@
                 `<span class="restock-target"> / ${fmtNumber(target)}</span>`;
             return `<tr>
                 <td><input class="form-check-input" type="checkbox" data-cid="${esc(r.cid)}"
-                    ${this.isTicked(r) ? 'checked' : ''} ${r.supplier ? 'disabled title="Suppliers give stock"' : ''}></td>
+                    ${this.isTicked(r) ? 'checked' : ''} ${RestockPage.tickable(r) ? '' : 'disabled title="A supplier without submarines only gives stock"'}></td>
                 <td>${esc(r.name)} <span class="text-muted small">@${esc(r.homeWorld)}</span></td>
                 <td><span class="badge bg-dark border">${esc(r.region)}</span></td>
                 <td class="text-end">${stock(r.ceruleum, r.targetTanks, r.tankLevel)}</td>
@@ -697,7 +703,7 @@
                 this.ticks.set(box.dataset.cid, box.checked);
             } else if (box.dataset.group !== undefined) {
                 for (const r of this.state.rows) {
-                    if (r.account === box.dataset.group && !r.supplier && this.filter.matches(r)) {
+                    if (r.account === box.dataset.group && RestockPage.tickable(r) && this.filter.matches(r)) {
                         this.ticks.set(r.cid, box.checked);
                     }
                 }
