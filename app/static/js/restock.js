@@ -275,8 +275,12 @@
             // ones and count as skipped, but not toward the planned total.
             const rows = plan.concat(Object.values(outcomes).filter(o => !planned.has(o.cid))
                 .map(o => ({cid: o.cid, nameWorld: o.nameWorld, account: '', needTanks: 0, needKits: 0})));
-            const served = rows.filter(c => outcomes[c.cid] && !outcomes[c.cid].skipReason).length;
-            const skipped = rows.filter(c => outcomes[c.cid] && outcomes[c.cid].skipReason).length;
+            // A character that got something counts as served, even when it was only partly filled
+            const gotSome = o => o.tanksAfter > o.tanksBefore || o.kitsAfter > o.kitsBefore;
+            const served = rows.filter(c => outcomes[c.cid] && (!outcomes[c.cid].skipReason || gotSome(outcomes[c.cid])))
+                .length;
+            const skipped = rows.filter(c => outcomes[c.cid] && outcomes[c.cid].skipReason && !gotSome(outcomes[c.cid]))
+                .length;
             const plannedDone = plan.filter(c => outcomes[c.cid]).length;
             const given = {tanks: 0, kits: 0};
             for (const o of Object.values(outcomes)) {
@@ -363,9 +367,12 @@
                 body.innerHTML = rows.map(c => {
                     const o = outcomes[c.cid];
                     let icon, status, givenText = '—', cls = '';
-                    if (o && !o.skipReason) {
-                        icon = '<i class="bi bi-check-circle text-success"></i>';
-                        status = 'done';
+                    const partly = o && o.skipReason &&
+                        (o.tanksAfter > o.tanksBefore || o.kitsAfter > o.kitsBefore);
+                    if (o && (!o.skipReason || partly)) {
+                        icon = partly ? '<i class="bi bi-dash-circle text-warning"></i>'
+                            : '<i class="bi bi-check-circle text-success"></i>';
+                        status = partly ? `<span class="text-warning">${esc(o.skipReason)}</span>` : 'done';
                         givenText = `+${fmtNumber(Math.max(0, o.tanksAfter - o.tanksBefore))} / ` +
                             `+${fmtNumber(Math.max(0, o.kitsAfter - o.kitsBefore))}`;
                     } else if (o) {
