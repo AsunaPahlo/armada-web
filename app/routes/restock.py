@@ -173,6 +173,16 @@ def api_run():
     return jsonify({'success': ok, 'message': message}), 200 if ok else 409
 
 
+@restock_bp.route('/api/upkeep', methods=['POST'])
+@login_required
+@admin_required
+@csrf_required
+def api_upkeep():
+    """Upkeep suppliers: every supplier buys tanks into its retainers. Starts unattended like /api/run."""
+    ok, message = get_runner().start_upkeep(reason=_user_reason(), unattended=True)
+    return jsonify({'success': ok, 'message': message}), 200 if ok else 409
+
+
 @restock_bp.route('/api/refresh', methods=['POST'])
 @login_required
 @admin_required

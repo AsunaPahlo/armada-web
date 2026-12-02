@@ -50,10 +50,12 @@ class RunHistory:
         self._notify = notify
 
     def __call__(self, job, kind, report, reason_text):
+        upkeep = job.kind == 'upkeep'
         if not isinstance(report, dict):
-            self._notify(f'Restock stopped: {reason_text or "the report was invalid"}', 'warning')
+            what = 'Supplier upkeep' if upkeep else 'Restock'
+            self._notify(f'{what} stopped: {reason_text or "the report was invalid"}', 'warning')
             return
-        kind = kind if kind in ('run', 'refresh') else job.kind
+        kind = kind if kind in ('run', 'refresh', 'upkeep') else job.kind
         totals = None  # (characters, tanks, kits) once the report is stored
         try:
             run = RestockRun.record(kind, job.reason, job.started_utc, report)
@@ -63,7 +65,9 @@ class RunHistory:
             db.session.rollback()
             logger.exception(f'Could not store the report of {job.kind} {job.id}')
         stopped = report.get('stoppedReason')
-        if stopped:
+        if upkeep:
+            message, severity = self._upkeep_message(report, stopped, totals is not None)
+        elif stopped:
             message, severity = f'Restock stopped: {stopped}', 'warning'
         elif kind == 'refresh':
             accounts = report.get('accounts')
@@ -74,6 +78,18 @@ class RunHistory:
         else:
             message, severity = 'Restock finished: {} characters, {} tanks, {} kits'.format(*totals), 'info'
         self._notify(message, severity)
+
+    @staticmethod
+    def _upkeep_message(report, stopped, recorded):
+        """(text, severity) of an upkeep's alert: how many suppliers were done and how many have a note."""
+        if stopped:
+            return f'Supplier upkeep stopped: {stopped}', 'warning'
+        outcomes = [o for o in (report.get('outcomes') or []) if isinstance(o, dict)]
+        noted = sum(1 for o in outcomes if o.get('note'))
+        message = f'Supplier upkeep finished: {len(outcomes) - noted} done, {noted} with notes'
+        if not recorded:
+            return f'{message} (the report could not be stored)', 'warning'
+        return message, 'info'
 
 
 class ProgressPusher:

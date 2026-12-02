@@ -14,6 +14,9 @@ client is not connected, the relay asks the runner (section_client_needed): it l
 waits up to the step timeout, then starts the section, or has the relay skip it ("distributor client unavailable:
 ..."). Every client the runner launched for a run is closed once the run ends, before restock mode ends.
 
+Supplier upkeep (start_upkeep) starts the same way, on its first section's client; with no section to run (every
+supplier on the only distributor's account) it starts, and finishes, without launching anything.
+
 The wait runs in a background task (`spawn`) and never holds the relay's lock while sleeping; every call into the
 relay is made under `relay.lock`.
 """
@@ -73,25 +76,47 @@ class RestockRunner:
     def start(self, cids, reason, include_external=frozenset(), unattended=False):
         """(ok, message). Unattended without a distributor: (True, ...) once the launch sequence is under way."""
         relay = self._relay
+        return self._start_job('Restock', 'Run started', reason, unattended,
+                               lambda: relay.begin_run(cids, reason, include_external),
+                               lambda: relay.first_section_account(cids, include_external))
+
+    def start_upkeep(self, reason, unattended=False):
+        """Supplier upkeep, started like a run: (ok, message)."""
+        relay = self._relay
+        return self._start_job('Upkeep', 'Upkeep started', reason, unattended,
+                               lambda: relay.begin_upkeep(reason), relay.first_upkeep_account, without_client=True)
+
+    def _start_job(self, what, started, reason, unattended, begin, first_account, without_client=False):
+        """
+        Starts a job with begin() (the relay's begin_run or begin_upkeep), or unattended, launches the client of
+        first_account() first. without_client: a job no client is needed for (first_account() is None) begins at once.
+        """
+        relay = self._relay
         with relay.lock:
             if self.busy or relay.job is not None:
-                logger.info(f"Restock start ({reason}) skipped: a run is in progress")
+                logger.info(f"{what} start ({reason}) skipped: a run is in progress")
                 return False, 'A run or refresh is already in progress'
             if relay.harbormaster_in_maintenance():
-                logger.info(f"Restock start ({reason}) skipped: Harbormaster is in game maintenance")
+                logger.info(f"{what} start ({reason}) skipped: Harbormaster is in game maintenance")
                 return False, 'Harbormaster is in game maintenance'
             if relay.connected_distributor():
                 try:
-                    relay.begin_run(cids, reason, include_external)
+                    begin()
                 except JobRejected as e:
                     return False, e.reason
-                return True, 'Run started'
+                return True, started
             if not unattended:
                 return False, 'The distributor is not connected'
             settings = relay.settings.get()
-            account = relay.first_section_account(cids, include_external)
+            account = first_account()
             failure = None
-            if settings is None:
+            if without_client and settings is not None and account is None:
+                try:  # no client to launch first: the job has nothing to do, or the relay says why it cannot start
+                    begin()
+                    return True, started
+                except JobRejected as e:
+                    failure = e.reason[:1].lower() + e.reason[1:]
+            elif settings is None:
                 failure = 'no restock settings stored'
             elif not relay.launcher_connected():
                 failure = 'launcher offline'
@@ -103,7 +128,7 @@ class RestockRunner:
         if failure is not None:
             return False, self._fail(failure)
         try:
-            self._spawn(lambda: self._unattended(cids, reason, include_external, account, timeout))
+            self._spawn(lambda: self._unattended(begin, reason, account, timeout))
         except Exception:
             logger.exception('Could not start the unattended restock task')
             with relay.lock:
@@ -121,7 +146,7 @@ class RestockRunner:
 
     # --- the unattended sequence (background) ---
 
-    def _unattended(self, cids, reason, include_external, account, timeout):
+    def _unattended(self, begin, reason, account, timeout):
         relay = self._relay
         ours = False         # Armada started the client (status said not running), so it closes it afterwards
         handed_over = False  # a job now owns the client and restock mode
@@ -142,8 +167,8 @@ class RestockRunner:
             self._wait_for_distributor(launch_id, account, deadline)
             with relay.lock:
                 try:
-                    job = relay.begin_run(cids, reason, include_external)
-                    logger.info(f"Unattended run {job.id} started")
+                    job = begin()
+                    logger.info(f"Unattended {job.kind} {job.id} started")
                 except JobRejected as e:
                     job = relay.job
                     if job is None:

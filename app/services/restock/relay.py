@@ -28,6 +28,7 @@ FORWARDED_LAUNCHER_KINDS = ('launch', 'close', 'status', 'accounts')
 PROGRESS_LOG_LINES = 500
 NOT_REACHED = 'not reached'
 NO_DISTRIBUTOR = 'no distributor can meet this character'
+OWN_ACCOUNT = 'own account: no other distributor'
 
 
 @dataclass
@@ -49,14 +50,14 @@ class Connection:
 
 @dataclass
 class Job:
-    """The one active run or refresh."""
+    """The one active run, refresh or supplier upkeep."""
     id: str
-    kind: str                      # 'run' | 'refresh'
-    selection: set = field(default_factory=set)   # character content ids (run)
+    kind: str                      # 'run' | 'refresh' | 'upkeep'
+    selection: set = field(default_factory=set)   # character content ids (run: restocked; upkeep: suppliers)
     accounts: set = field(default_factory=set)    # accounts being restocked / refreshed
-    suppliers: set = field(default_factory=set)   # supplier accounts (run)
+    suppliers: set = field(default_factory=set)   # supplier accounts (run, upkeep)
     distributor_sid: str | None = None            # the distributor connection doing the job (its current section)
-    # A run is a series of sections, one per distributor character, run one after another: each
+    # A run (or upkeep) is a series of sections, one per distributor character, run one after another: each
     # {'distributor': {cid, name, account} or None, 'cids': [...], 'state': 'pending'|'launching'|'running'|'done',
     #  'stoppedReason': str or None}. A refresh has none.
     sections: list = field(default_factory=list)
@@ -88,13 +89,17 @@ def _is_text(value):
     return isinstance(value, str) and value != ''
 
 
+FREE_SLOTS_MAX = 140  # bag slots: 4 pages of 35
+
+
 def _valid_character(c):
     """The plugin's CharacterInfo shape: a report that does not match would break the distributor's decode."""
     return (isinstance(c, dict)
             and _is_int(c.get('cid'), 0, 2 ** 64 - 1)
             and all(_is_text(c.get(k)) for k in ('name', 'homeWorld', 'currentWorld'))
             and all(_is_int(c.get(k), 0, 2 ** 31 - 1) for k in ('ceruleum', 'repairKits'))
-            and isinstance(c.get('hasSubmarines'), bool))
+            and isinstance(c.get('hasSubmarines'), bool)
+            and (c.get('freeSlots') is None or _is_int(c['freeSlots'], 0, FREE_SLOTS_MAX)))
 
 
 HM_TEXT_MAX = 80        # longest text kept from a Harbormaster report
@@ -161,6 +166,22 @@ def _valid_outcome(o):
     return (isinstance(o, dict) and _is_int(o.get('cid'), 0, 2 ** 64 - 1) and isinstance(o.get('nameWorld'), str)
             and all(_is_int(o.get(k), 0, 2 ** 31 - 1) for k in OUTCOME_COUNTS)
             and 'skipReason' in o and (o['skipReason'] is None or isinstance(o['skipReason'], str)))
+
+
+UPKEEP_COUNTS = ('bought', 'entrusted', 'withdrawn', 'bagTanks', 'retainerTanks', 'creditsLeft')
+UPKEEP_KEYS = ('cid', 'nameWorld', *UPKEEP_COUNTS, 'note')
+
+
+def _valid_upkeep_outcome(o):
+    """One upkeep_outcome: {cid, nameWorld, the UPKEEP_COUNTS, note (None when done, else why it stopped)}."""
+    return (isinstance(o, dict) and _is_int(o.get('cid'), 0, 2 ** 64 - 1) and isinstance(o.get('nameWorld'), str)
+            and all(_is_int(o.get(k), 0, 2 ** 31 - 1) for k in UPKEEP_COUNTS)
+            and (o.get('note') is None or isinstance(o['note'], str)))
+
+
+def _upkeep_kept(o):
+    """A valid upkeep outcome's known fields only."""
+    return {k: o.get(k) for k in UPKEEP_KEYS}
 
 
 def _utc_iso(when):
@@ -566,22 +587,28 @@ class RestockRelay:
         self._sync_presence()
         sec['state'] = 'running'
         self._section_changed(job, index)
-        # One section is today's single-distributor run: the stored settings exactly as stored. Several: with the
-        # regional fields filled in, which the sections were assigned with.
-        settings = dict(job.settings if len(job.sections) > 1 else (self.settings.get() or job.settings))
+        # One run section is today's single-distributor run: the stored settings exactly as stored. Several (and
+        # upkeep): with the regional fields filled in, which the sections were assigned with (upkeep: and its
+        # defaults).
+        whole = job.kind == 'upkeep' or len(job.sections) > 1
+        settings = dict(job.settings if whole else (self.settings.get() or job.settings))
         if sec['distributor'] is not None:
             settings['distributorCid'] = sec['distributor']['cid']
             settings['distributorName'] = sec['distributor']['name']
         later = job.sections[index + 1] if index + 1 < len(job.sections) else None
-        start = {'type': 'start_run', 'selection': {'cids': sorted(sec['cids'])}, 'settings': settings,
-                 'reason': job.reason,
-                 'section': {'index': index, 'count': len(job.sections), 'last': later is None,
-                             'nextOnSameClient': later is not None and self._section_account(later) == account}}
-        if job.estimates is not None:
-            start['supplierStock'] = job.estimates
+        section = {'index': index, 'count': len(job.sections), 'last': later is None,
+                   'nextOnSameClient': later is not None and self._section_account(later) == account}
+        if job.kind == 'upkeep':
+            start = {'type': 'start_upkeep', 'cids': sorted(sec['cids']), 'settings': settings,
+                     'reason': job.reason, 'section': section}
+        else:
+            start = {'type': 'start_run', 'selection': {'cids': sorted(sec['cids'])}, 'settings': settings,
+                     'reason': job.reason, 'section': section}
+            if job.estimates is not None:
+                start['supplierStock'] = job.estimates
         name = sec['distributor']['name'] if sec['distributor'] else 'the logged-in character'
-        logger.info(f"Run {job.id}: section {index + 1}/{len(job.sections)} on {account} as {name}, "
-                    f"{len(sec['cids'])} character(s)")
+        logger.info(f"{job.kind.capitalize()} {job.id}: section {index + 1}/{len(job.sections)} on {account} as "
+                    f"{name}, {len(sec['cids'])} character(s)")
         self._send(sid, 'distributor', start)
 
     def start_section(self, job_id, index):
@@ -604,7 +631,7 @@ class RestockRelay:
         job = self.job
         if job is None or job.id != job_id or job.section != index or job.sections[index]['state'] == 'done':
             return False
-        logger.info(f"Run {job.id}: section {index + 1}/{len(job.sections)} skipped: {reason}")
+        logger.info(f"{job.kind.capitalize()} {job.id}: section {index + 1}/{len(job.sections)} skipped: {reason}")
         self._skip_cids(job, job.sections[index], reason, reason)
         self._advance(job)
         return True
@@ -619,12 +646,17 @@ class RestockRelay:
         self._section_changed(job, job.sections.index(sec))
 
     def _record_own_outcome(self, job, cid, reason):
-        """An outcome Armada records itself (a character no section served): counts unchanged."""
+        """An outcome Armada records itself (a character no section served): counts unchanged (upkeep: nothing
+        bought or moved, its bag tanks as last reported)."""
         c = job.characters.get(cid) or {}
         tanks, kits = c.get('ceruleum', 0), c.get('repairKits', 0)
-        outcome = {'cid': cid, 'nameWorld': f"{c.get('name', '?')}@{c.get('homeWorld', '?')}",
-                   'tanksBefore': tanks, 'kitsBefore': kits, 'tanksAfter': tanks, 'kitsAfter': kits,
-                   'skipReason': reason}
+        name = f"{c.get('name', '?')}@{c.get('homeWorld', '?')}"
+        if job.kind == 'upkeep':
+            outcome = {'cid': cid, 'nameWorld': name, 'bought': 0, 'entrusted': 0, 'withdrawn': 0,
+                       'bagTanks': tanks, 'retainerTanks': 0, 'creditsLeft': 0, 'note': reason}
+        else:
+            outcome = {'cid': cid, 'nameWorld': name, 'tanksBefore': tanks, 'kitsBefore': kits, 'tanksAfter': tanks,
+                       'kitsAfter': kits, 'skipReason': reason}
         self._put_outcome(job, outcome)
         if self.progress is not None and self.progress['jobId'] == job.id:
             self.progress['outcomes'][cid] = outcome
@@ -637,7 +669,7 @@ class RestockRelay:
 
     def _section_report(self, job, report, reason_text=''):
         """The running section ended (its report, or reason_text when it ended without one)."""
-        if len(job.sections) == 1:
+        if job.kind == 'run' and len(job.sections) == 1:
             # A single-distributor run ends exactly as before: on the plugin's own report.
             if reason_text:
                 self._end_job(reason_text=reason_text)
@@ -646,15 +678,19 @@ class RestockRelay:
                                     'ended_at': self._clock()}
                 self._end_job(kind='run', report=report)
             return
+        # Upkeep always combines its sections' reports, which keeps the outcomes Armada recorded itself.
         sec = job.sections[job.section]
         if isinstance(report, dict):
             outcomes = report.get('outcomes')
             for o in outcomes if isinstance(outcomes, list) else []:
-                if _valid_outcome(o):
+                if job.kind == 'upkeep' and _valid_upkeep_outcome(o):
+                    self._put_outcome(job, _upkeep_kept(o))
+                elif job.kind == 'run' and _valid_outcome(o):
                     self._put_outcome(job, o)
             stopped = report.get('stoppedReason')
             sec['stoppedReason'] = stopped if isinstance(stopped, str) and stopped else None
-            self._took_from_suppliers(job, report.get('suppliersGave'))
+            if job.kind == 'run':
+                self._took_from_suppliers(job, report.get('suppliersGave'))
         else:
             sec['stoppedReason'] = reason_text or 'the report was invalid'
         if sec['stoppedReason'] == 'aborted':
@@ -679,16 +715,18 @@ class RestockRelay:
                     e['kits'] = max(0, e.get('kits', 0) - g['kits'])
 
     def _finish_run(self, job):
+        """Ends a run (or upkeep) with its sections' combined report."""
         reasons = [sec['stoppedReason'] for sec in job.sections if sec['stoppedReason']]
         report = {'outcomes': job.outcomes,
-                  'stoppedReason': 'aborted' if job.aborting else (reasons[-1] if reasons else None),
-                  'suppliersGave': [{'cid': cid, 'tanks': t, 'kits': k}
-                                    for cid, (t, k) in job.suppliers_gave.items()],
-                  'sections': [{'distributor': sec['distributor']['name'] if sec['distributor'] else None,
-                                'account': self._section_account(sec), 'characters': len(sec['cids']),
-                                'stoppedReason': sec['stoppedReason']} for sec in job.sections]}
-        self.last_report = {'kind': 'run', 'report': report, 'reason': job.reason, 'ended_at': self._clock()}
-        self._end_job(kind='run', report=report)
+                  'stoppedReason': 'aborted' if job.aborting else (reasons[-1] if reasons else None)}
+        if job.kind == 'run':
+            report['suppliersGave'] = [{'cid': cid, 'tanks': t, 'kits': k}
+                                       for cid, (t, k) in job.suppliers_gave.items()]
+        report['sections'] = [{'distributor': sec['distributor']['name'] if sec['distributor'] else None,
+                               'account': self._section_account(sec), 'characters': len(sec['cids']),
+                               'stoppedReason': sec['stoppedReason']} for sec in job.sections]
+        self.last_report = {'kind': job.kind, 'report': report, 'reason': job.reason, 'ended_at': self._clock()}
+        self._end_job(kind=job.kind, report=report)
 
     def _supplier_estimates(self, stored, external, supplier_cids):
         """Each (non-external) supplier's estimated stock for start_run; None when unknown or it fails."""
@@ -701,6 +739,78 @@ class RestockRelay:
         except Exception:
             logger.exception('Could not estimate supplier stock; starting the run without it')
             return None
+
+    def begin_upkeep(self, reason):
+        """
+        Starts supplier upkeep: every supplier on a non-external account buys tanks into its retainers and keeps its
+        bag stacks. A distributor cannot upkeep suppliers on its own account (its client would have to leave its
+        character), so the first distributor's section has every supplier not on its account, and a second section,
+        run by a distributor character on another account, has the first's own-account suppliers. Without such a
+        distributor Armada records those as "own account: no other distributor". JobRejected when it cannot start.
+        """
+        if self.job is not None:
+            raise JobRejected('A run or refresh is already in progress')
+        settings = self._upkeep_settings()
+        sections, unserved, suppliers, characters = self._plan_upkeep(settings)
+        if sections:
+            self._check_can_start(run=True)
+        job = self._start(Job(id=uuid.uuid4().hex, kind='upkeep', selection=set(suppliers),
+                              suppliers=set(suppliers.values()), reason=reason, started_at=self._clock(),
+                              sections=sections, settings=settings, characters=characters))
+        self.progress['sections'] = [self._page_section(sec) for sec in sections]
+        self.progress['section'] = None
+        for cid in unserved:
+            self._record_own_outcome(job, cid, OWN_ACCOUNT)
+        self._advance(job)
+        return job
+
+    def first_upkeep_account(self):
+        """The account whose client upkeep would start on (its first section); None when none would start."""
+        try:
+            sections = self._plan_upkeep(self._upkeep_settings())[0]
+        except JobRejected:
+            return None
+        return self._section_account(sections[0]) if sections else None
+
+    def _upkeep_settings(self):
+        """The regional settings with the upkeep defaults under them (stored settings may lack the upkeep keys)."""
+        settings = self._regional_settings()
+        if settings is None:
+            raise JobRejected('No restock settings stored')
+        from app.services.restock.settings import UPKEEP_DEFAULTS
+        return {**UPKEEP_DEFAULTS, **settings}
+
+    def _plan_upkeep(self, settings):
+        """(sections, unserved cids, {supplier cid: account}, {cid: character}) for upkeep; JobRejected when there
+        are no suppliers or no distributor. Suppliers with upkeep off (retainer target 0) are left to the plugin,
+        which reports them "upkeep off" without visiting their account."""
+        stored = self.accounts.all()
+        external = self._external_accounts()
+        supplier_cids = set(settings.get('suppliers') or [])
+        suppliers = {c['cid']: n for n, chars in stored.items() if n not in external
+                     for c in chars if c['cid'] in supplier_cids}
+        if not suppliers:
+            raise JobRejected('No suppliers to upkeep: tick suppliers on the Settings page')
+        listed = settings.get('distributors') or []
+        first = self._section(listed[0] if listed else None, [])
+        account = self._section_account(first)
+        if account is None:
+            raise JobRejected('No distributor chosen: tick a distributor character on the Settings page')
+        others = sorted(cid for cid, n in suppliers.items() if n != account)
+        own = sorted(cid for cid, n in suppliers.items() if n == account)
+        sections, unserved = [], []
+        if others:
+            sections.append(self._section(first['distributor'], others))
+        if own:
+            elsewhere = [d for d in listed if d.get('account') and d['account'] != account]
+            second = next((d for d in elsewhere if d['account'] in self._distributors),
+                          elsewhere[0] if elsewhere else None)
+            if second is not None:
+                sections.append(self._section(second, own))
+            else:
+                unserved = own
+        characters = {c['cid']: {**c, 'account': n} for n, chars in stored.items() for c in chars}
+        return sections, unserved, suppliers, characters
 
     def begin_refresh(self, accounts, reason):
         """Starts a refresh of the given accounts (None: every launcher account). JobRejected when it cannot."""
@@ -736,7 +846,7 @@ class RestockRelay:
         job.aborting = True
         if job.distributor_sid is not None:
             self._to_job_distributor({'type': 'abort_run'})
-        elif job.kind == 'run' and job.sections and job.sections[job.section]['state'] == 'launching':
+        elif job.kind in ('run', 'upkeep') and job.sections and job.sections[job.section]['state'] == 'launching':
             self._skip_cids(job, job.sections[job.section], NOT_REACHED, 'aborted')
             self._advance(job)
         return True
@@ -965,11 +1075,13 @@ class RestockRelay:
             self._store_plan(conn, body.get('characters'))
         elif kind == 'run_outcome':
             self._store_outcome(conn, body.get('outcome'))
+        elif kind == 'upkeep_outcome':
+            self._store_upkeep_outcome(conn, body.get('outcome'))
         elif kind == 'run_report':
             if self.job is None or conn.sid != self.job.distributor_sid:
                 self._drop(conn, 'run_report without a job')
                 return True
-            if self.job.kind == 'run' and self.job.sections:
+            if self.job.kind in ('run', 'upkeep') and self.job.sections:
                 self._section_report(self.job, body.get('report'))
                 return True
             self.last_report = {'kind': body.get('kind'), 'report': body.get('report'),
@@ -995,7 +1107,7 @@ class RestockRelay:
             self._drop(conn, 'invalid run_plan')
             return
         planned = [{k: c[k] for k in ('cid', 'nameWorld', 'account', *PLAN_COUNTS)} for c in characters]
-        if self.job.kind == 'run' and self.job.sections and self.job.section > 0:
+        if self.job.kind in ('run', 'upkeep') and self.job.sections and self.job.section > 0:
             progress['plan'] = progress['plan'] + planned
         else:
             progress['plan'] = planned
@@ -1005,6 +1117,9 @@ class RestockRelay:
         progress = self._live_job_progress(conn, 'run_outcome')
         if progress is None:
             return
+        if self.job.kind == 'upkeep':
+            self._drop(conn, 'run_outcome during upkeep')
+            return
         if not _valid_outcome(outcome):
             self._drop(conn, 'invalid run_outcome')
             return
@@ -1012,6 +1127,21 @@ class RestockRelay:
         progress['outcomes'][outcome['cid']] = kept
         if self.job.kind == 'run' and len(self.job.sections) > 1:
             self._put_outcome(self.job, kept)  # kept if the section ends without a report (disconnect)
+        self._progress_changed()
+
+    def _store_upkeep_outcome(self, conn, outcome):
+        progress = self._live_job_progress(conn, 'upkeep_outcome')
+        if progress is None:
+            return
+        if self.job.kind != 'upkeep':
+            self._drop(conn, f'upkeep_outcome during a {self.job.kind}')
+            return
+        if not _valid_upkeep_outcome(outcome):
+            self._drop(conn, 'invalid upkeep_outcome')
+            return
+        kept = _upkeep_kept(outcome)
+        progress['outcomes'][outcome['cid']] = kept
+        self._put_outcome(self.job, kept)  # kept if the section ends without a report (disconnect)
         self._progress_changed()
 
     @staticmethod
@@ -1143,8 +1273,8 @@ class RestockRelay:
         job = self.job
         if job is None or job.distributor_sid != sid:
             return
-        if job.kind == 'run' and job.sections:
-            logger.warning(f"Distributor disconnected during section {job.section + 1} of run {job.id}; "
+        if job.kind in ('run', 'upkeep') and job.sections:
+            logger.warning(f"Distributor disconnected during section {job.section + 1} of {job.kind} {job.id}; "
                            f"going on with the next section")
             self._section_report(job, None, 'the distributor disconnected')
             return
