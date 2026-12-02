@@ -17,6 +17,7 @@ def character_rows(accounts, settings, external, online):
     included = set(settings.get('included') or [])
     suppliers = set(settings.get('suppliers') or [])
     overrides = settings.get('overrides') or {}
+    warn_slots = settings.get('bagWarnSlots', 10)  # stored settings may predate the option
     rows = []
     for account, characters in accounts.items():
         for char in characters:
@@ -28,13 +29,17 @@ def character_rows(accounts, settings, external, online):
             target_kits = override.get('kits')
             if target_kits is None:
                 target_kits = settings['targetKits']
+            free_slots = char.get('freeSlots')
+            is_supplier = cid in suppliers
             rows.append({
                 'account': account, 'external': account in external, 'online': account in online,
                 'cid': cid, 'name': char['name'], 'homeWorld': char['homeWorld'],
                 'region': get_world_region(char['homeWorld']),
                 'ceruleum': char['ceruleum'], 'repairKits': char['repairKits'],
                 'hasSubmarines': char['hasSubmarines'],
-                'included': cid in included, 'supplier': cid in suppliers,
+                'included': cid in included, 'supplier': is_supplier,
+                'freeSlots': free_slots,
+                'bagWarning': bool(is_supplier and free_slots is not None and free_slots < warn_slots),
                 'targetTanks': target_tanks, 'targetKits': target_kits,
                 'tankLevel': _level(char['ceruleum'], target_tanks),
                 'kitLevel': _level(char['repairKits'], target_kits),
@@ -113,6 +118,7 @@ def supply_check(rows, selection, stock=None):
         'keptKits': kept_kits,
         'retainersCounted': counted,
         'suppliers': len(suppliers),
+        'lowBagSuppliers': sum(1 for r in suppliers if r['bagWarning']),
     }
 
 

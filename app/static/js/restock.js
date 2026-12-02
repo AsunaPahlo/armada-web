@@ -143,6 +143,7 @@
                                         () => this.renderRows());
             document.getElementById('btn-run').addEventListener('click', () => this.run());
             document.getElementById('btn-refresh').addEventListener('click', () => this.refresh(null));
+            document.getElementById('btn-upkeep').addEventListener('click', () => this.upkeep());
             document.getElementById('btn-abort').addEventListener('click', () => this.abort());
             document.getElementById('restock-rows').addEventListener('click', e => this.onTableClick(e));
             document.getElementById('restock-rows').addEventListener('change', e => this.onTableChange(e));
@@ -249,6 +250,10 @@
             document.getElementById('btn-refresh').disabled = active || !online.distributor;
             document.getElementById('btn-refresh').title = online.distributor
                 ? 'Ask every account to report its stock' : 'Refresh needs the distributor to be connected';
+            document.getElementById('btn-upkeep').disabled = active || !online.distributor;
+            document.getElementById('btn-upkeep').title = online.distributor
+                ? 'Have the distributor buy tanks into the suppliers\' retainers and keep their bag stacks'
+                : 'Upkeep needs the distributor to be connected';
             document.getElementById('btn-abort').disabled = !active;
         }
 
@@ -268,6 +273,7 @@
             if (showStrip && p.ended) this.stripTimer = setTimeout(() => this.renderProgress(), STRIP_LINGER_MS - endedAgo);
             if (!p) return;
             const outcomes = p.outcomes || {};
+            const isUpkeepJob = p.kind === 'upkeep';
             const log = p.log || [];
             const plan = p.plan || [];
             const planned = new Set(plan.map(c => c.cid));
@@ -277,13 +283,24 @@
                 .map(o => ({cid: o.cid, nameWorld: o.nameWorld, account: '', needTanks: 0, needKits: 0})));
             // A character that got something counts as served, even when it was only partly filled
             const gotSome = o => o.tanksAfter > o.tanksBefore || o.kitsAfter > o.kitsBefore;
-            const served = rows.filter(c => outcomes[c.cid] && (!outcomes[c.cid].skipReason || gotSome(outcomes[c.cid])))
-                .length;
-            const skipped = rows.filter(c => outcomes[c.cid] && outcomes[c.cid].skipReason && !gotSome(outcomes[c.cid]))
-                .length;
+            // An upkeep outcome has no skipReason: its note says why a supplier was not finished
+            const served = isUpkeepJob
+                ? rows.filter(c => outcomes[c.cid] && !outcomes[c.cid].note).length
+                : rows.filter(c => outcomes[c.cid] && (!outcomes[c.cid].skipReason || gotSome(outcomes[c.cid])))
+                    .length;
+            const skipped = isUpkeepJob
+                ? rows.filter(c => outcomes[c.cid] && outcomes[c.cid].note).length
+                : rows.filter(c => outcomes[c.cid] && outcomes[c.cid].skipReason && !gotSome(outcomes[c.cid]))
+                    .length;
             const plannedDone = plan.filter(c => outcomes[c.cid]).length;
             const given = {tanks: 0, kits: 0};
+            const bought = {tanks: 0, entrusted: 0};
             for (const o of Object.values(outcomes)) {
+                if (isUpkeepJob) {
+                    bought.tanks += Number(o.bought) || 0;
+                    bought.entrusted += Number(o.entrusted) || 0;
+                    continue;
+                }
                 given.tanks += Math.max(0, (o.tanksAfter || 0) - (o.tanksBefore || 0));
                 given.kits += Math.max(0, (o.kitsAfter || 0) - (o.kitsBefore || 0));
             }
@@ -293,7 +310,10 @@
                 need.kits += c.needKits || 0;
             }
 
-            const kind = p.kind === 'refresh' ? 'Refresh' : 'Run';
+            const isUpkeep = p.kind === 'upkeep';
+            const kind = p.kind === 'refresh' ? 'Refresh' : isUpkeep ? 'Upkeep' : 'Run';
+            document.getElementById('progress-run-table').classList.toggle('d-none', isUpkeep);
+            document.getElementById('progress-upkeep-table').classList.toggle('d-none', !isUpkeep);
             document.getElementById('progress-title').innerHTML =
                 `${p.ended ? `Last ${kind.toLowerCase()}` : `Current ${kind.toLowerCase()}`}` +
                 ` <span class="small text-muted">â€” started ${esc(fmtClock(p.startedAt, false))} by ${esc(p.reason)}` +
@@ -334,7 +354,9 @@
             bar.classList.toggle('progress-bar-striped', !p.ended);
             bar.classList.toggle('progress-bar-animated', !p.ended);
             document.getElementById('progress-bar-wrap').setAttribute('aria-valuenow', String(pct));
-            document.getElementById('progress-totals').textContent = plan.length
+            document.getElementById('progress-totals').textContent = isUpkeepJob
+                ? `Bought ${fmtNumber(bought.tanks)} tanks · entrusted ${fmtNumber(bought.entrusted)}`
+                : plan.length
                 ? `Tanks given ${fmtNumber(given.tanks)} / ${fmtNumber(need.tanks)} Â· ` +
                   `kits given ${fmtNumber(given.kits)} / ${fmtNumber(need.kits)}`
                 : '';
@@ -358,7 +380,17 @@
                     : `<span class="text-muted">${esc(latest || 'Waiting for the distributor\'s planâ€¦')}</span>`;
             current.title = latest;
             const body = document.getElementById('progress-rows');
-            if (rows.length === 0) {
+            if (isUpkeepJob) {
+                document.getElementById('progress-upkeep-rows').innerHTML = rows.length === 0
+                    ? `<tr><td colspan="7" class="text-center text-muted py-3">${
+                        p.ended && p.stoppedReason ? `Stopped before any supplier was upkept: ${esc(p.stoppedReason)}`
+                        : p.ended ? 'No suppliers were upkept.' : 'Waiting for the distributor\'s plan…'}</td></tr>`
+                    : rows.map(c => RestockPage.upkeepRowHtml(outcomes[c.cid] || {cid: c.cid, nameWorld: c.nameWorld},
+                        Boolean(outcomes[c.cid]), p.ended)).join('');
+            }
+            if (isUpkeepJob) {
+                body.innerHTML = '';
+            } else if (rows.length === 0) {
                 body.innerHTML = `<tr><td colspan="4" class="text-center text-muted py-3">${
                     p.ended && p.stoppedReason ? `Stopped before any character was planned: ${esc(p.stoppedReason)}`
                     : p.kind === 'refresh' ? 'A refresh has no character plan; see the log.'
@@ -416,6 +448,7 @@
             // Supplier stock comes from the server: bag tanks + what FC credits buy (each FC once), and kits
             // including retainers where the Armada plugin reports the supplier.
             const s = this.state.supply || {};
+            const lowBag = s.lowBagSuppliers || 0;
             // Suppliers with submarines keep their own target: the server already left their kept kits out
             const hold = {
                 bagTanks: s.supplierTanks || 0,
@@ -436,9 +469,12 @@
                 ` â€” suppliers: <strong>${fmtNumber(totalTanks)}</strong> tanks` +
                 ` (${fmtNumber(hold.bagTanks)} held + ${fmtNumber(hold.buyable)} buyable with ` +
                 `${fmtNumber(s.fcCredits || 0)} FC credits${hold.keptTanks ? ` âˆ’ ${fmtNumber(hold.keptTanks)} kept` : ''})` +
-                ` / <strong>${fmtNumber(hold.kits)}</strong> kits${esc(retainers)}${esc(kept)}`;
+                ` / <strong>${fmtNumber(hold.kits)}</strong> kits${esc(retainers)}${esc(kept)}` +
+                (lowBag > 0 ? ` · ${fmtNumber(lowBag)} supplier${lowBag === 1 ? ' has' : 's have'} fewer than ` +
+                    `${fmtNumber(this.state.settings && this.state.settings.bagWarnSlots !== undefined
+                        ? this.state.settings.bagWarnSlots : 10)} free bag slots` : '');
             document.getElementById('supply-warning').classList.toggle(
-                'd-none', need.tanks <= totalTanks && need.kits <= hold.kits);
+                'd-none', need.tanks <= totalTanks && need.kits <= hold.kits && lowBag === 0);
             this.renderStatus();
         }
 
@@ -505,6 +541,10 @@
             if (r.supplier) badges.push('<span class="badge bg-warning text-dark">supplier</span>');
             if (r.external) badges.push('<span class="badge bg-info text-dark">friend</span>');
             if (!r.hasSubmarines) badges.push('<span class="badge bg-secondary">no subs</span>');
+            if (r.supplier && r.freeSlots !== null && r.freeSlots !== undefined) {
+                badges.push(`<span class="text-muted small">${fmtNumber(r.freeSlots)} free</span>`);
+            }
+            if (r.bagWarning) badges.push('<span class="badge bg-danger" title="Few free bag slots left">bags full</span>');
             if (!r.included && !r.supplier && !r.external) badges.push('<span class="badge bg-dark border">not included</span>');
             const stock = (count, target, level) =>
                 `<span class="${levelClass(level)}">${fmtNumber(count)}</span>` +
@@ -670,8 +710,31 @@
             }).join('');
         }
 
+        /** One supplier's upkeep outcome as a table row; started: the outcome is in, ended: the job is over. */
+        static upkeepRowHtml(o, started, ended) {
+            const num = v => (started ? fmtNumber(v) : '—');
+            const note = !started ? `<span class="text-muted">${ended ? 'not served' : 'waiting'}</span>`
+                : o.note ? `<span class="text-warning">${esc(o.note)}</span>` : '<span class="text-muted">done</span>';
+            return `<tr>
+                <td>${esc(o.nameWorld || o.cid)}</td>
+                <td class="text-end">${num(o.bought)}</td>
+                <td class="text-end">${num(o.entrusted)}</td>
+                <td class="text-end">${num(o.bagTanks)}</td>
+                <td class="text-end">${num(o.retainerTanks)}</td>
+                <td class="text-end">${num(o.creditsLeft)}</td>
+                <td>${note}</td>
+            </tr>`;
+        }
+
         outcomesHtml(run) {
             if (run.outcomes.length === 0) return '<span class="text-muted small">No characters in this report.</span>';
+            if (run.kind === 'upkeep') {
+                return `<table class="table table-dark table-sm mb-0 small">
+                <thead><tr><th>Supplier</th><th class="text-end">Bought</th><th class="text-end">Entrusted</th>
+                <th class="text-end">Bags</th><th class="text-end">Retainers</th><th class="text-end">Credits left</th>
+                <th>Note</th></tr></thead>
+                <tbody>${run.outcomes.map(o => RestockPage.upkeepRowHtml(o, true, true)).join('')}</tbody></table>`;
+            }
             const change = (before, after) => {
                 const diff = (after || 0) - (before || 0);
                 return `${fmtNumber(before)} â†’ ${fmtNumber(after)}` +
@@ -737,6 +800,16 @@
             document.getElementById('btn-run').disabled = true;
             const data = await post('/restock/api/run', {cids: selected.map(r => r.cid), include_external: external});
             showMessage(this.message, data.message || (data.success ? 'Run started' : 'Could not start'),
+                data.success ? 'success' : 'danger');
+            this.load();
+        }
+
+        async upkeep() {
+            if (!confirm('Upkeep every supplier now?\n\nThe distributor buys ceruleum tanks into the suppliers\' ' +
+                'retainers and keeps their bag stacks.')) return;
+            document.getElementById('btn-upkeep').disabled = true;
+            const data = await post('/restock/api/upkeep', {});
+            showMessage(this.message, data.message || (data.success ? 'Upkeep started' : 'Could not start upkeep'),
                 data.success ? 'success' : 'danger');
             this.load();
         }

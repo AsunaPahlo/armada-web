@@ -62,6 +62,10 @@
                 <button class="btn btn-outline-info btn-sm" id="btn-refresh" title="Ask every account to report its stock">
                     <i class="bi bi-arrow-repeat"></i> Refresh
                 </button>
+                <button class="btn btn-outline-info btn-sm" id="btn-upkeep" disabled
+                        title="Have the distributor buy tanks into the suppliers' retainers and keep their bag stacks">
+                    <i class="bi bi-box-seam"></i> Upkeep suppliers
+                </button>
                 <button class="btn btn-outline-danger btn-sm" id="btn-abort" disabled>
                     <i class="bi bi-stop-fill"></i> Abort
                 </button>
@@ -228,9 +232,15 @@
                     <span class="text-muted" id="progress-totals"></span>
                 </div>
                 <div class="table-responsive restock-scroll restock-scroll-progress">
-                    <table class="table table-dark table-sm mb-0 small">
+                    <table class="table table-dark table-sm mb-0 small" id="progress-run-table">
                         <thead><tr><th>Character</th><th>Account</th><th>Status</th><th class="text-end">Given</th></tr></thead>
                         <tbody id="progress-rows"></tbody>
+                    </table>
+                    <table class="table table-dark table-sm mb-0 small d-none" id="progress-upkeep-table">
+                        <thead><tr><th>Supplier</th><th class="text-end">Bought</th><th class="text-end">Entrusted</th>
+                            <th class="text-end">Bags</th><th class="text-end">Retainers</th>
+                            <th class="text-end">Credits left</th><th>Note</th></tr></thead>
+                        <tbody id="progress-upkeep-rows"></tbody>
                     </table>
                 </div>
                 <div class="small text-muted mt-3 mb-1"><i class="bi bi-journal-text"></i> Log (newest first)</div>

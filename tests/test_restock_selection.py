@@ -103,7 +103,7 @@ def test_supply_check_sums():
     check = supply_check(rows, {1, 2})
     assert check == {'needTanks': 600, 'needKits': 110, 'supplierTanks': 3000, 'supplierKits': 250,
                      'buyableTanks': 0, 'fcCredits': 0, 'keptTanks': 0, 'keptKits': 0, 'retainersCounted': 0,
-                     'suppliers': 1}
+                     'suppliers': 1, 'lowBagSuppliers': 0}
 
 
 def test_supply_check_suppliers_with_submarines_keep_their_own_target():
@@ -210,3 +210,26 @@ def test_fc_restock_by_cid_carries_days_and_the_limiting_resource():
             {'fc_id': '111', 'days_until_restock': 2.5, 'limiting_resource': 'Ceruleum'},
             {'fc_id': '222', 'days_until_restock': None}]})
     assert fc_restock_by_cid(fm) == {1: {'days': 2.5, 'limiting': 'Ceruleum'}, 2: {'days': None, 'limiting': None}}
+
+
+def test_rows_flag_suppliers_low_on_bag_space():
+    accounts = {'main': [dict(_char(1), freeSlots=4), dict(_char(2), freeSlots=None), dict(_char(3), freeSlots=4),
+                         dict(_char(4), freeSlots=10), _char(5)]}
+    settings = _settings(suppliers=[1, 2, 4, 5], bagWarnSlots=10)
+    rows = _by_cid(character_rows(accounts, settings, external=set(), online=set()))
+    assert rows[1]['freeSlots'] == 4 and rows[1]['bagWarning'] is True
+    assert rows[2]['freeSlots'] is None and rows[2]['bagWarning'] is False
+    assert rows[3]['bagWarning'] is False          # not a supplier
+    assert rows[4]['bagWarning'] is False          # exactly the threshold is not below it
+    assert rows[5]['freeSlots'] is None and rows[5]['bagWarning'] is False
+    # stored settings that predate the option fall back to the default of 10
+    old = _by_cid(character_rows(accounts, _settings(suppliers=[1]), external=set(), online=set()))
+    assert old[1]['bagWarning'] is True
+
+
+def test_supply_check_counts_low_bag_suppliers():
+    accounts = {'main': [dict(_char(1), freeSlots=2), dict(_char(2), freeSlots=50), dict(_char(3), freeSlots=1)],
+                'ext': [dict(_char(4), freeSlots=0)]}
+    settings = _settings(suppliers=[1, 2, 4], bagWarnSlots=10)
+    rows = character_rows(accounts, settings, external={'ext'}, online=set())
+    assert supply_check(rows, set())['lowBagSuppliers'] == 1   # only the non-external supplier below the threshold
