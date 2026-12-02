@@ -4,6 +4,16 @@ REGIONS = ('NA', 'EU', 'OCE', 'JP')  # also the order a third meeting region is 
 DEFAULT_TRAVEL = {'NA': ['OCE'], 'EU': ['OCE'], 'JP': ['OCE'], 'OCE': []}
 
 
+# The upkeep settings and their defaults. Settings stored before upkeep existed lack them: they load with these, and
+# the validator accepts a document without them.
+UPKEEP_DEFAULTS = {'upkeepRetainerTanks': 0, 'upkeepBagStacks': 1, 'upkeepOverrides': {}, 'bagWarnSlots': 10,
+                   'upkeepTimeoutMinutes': 45}
+UPKEEP_RANGES = {'upkeepRetainerTanks': (0, 500000), 'upkeepBagStacks': (0, 20), 'bagWarnSlots': (0, 140),
+                 'upkeepTimeoutMinutes': (5, 240)}
+UPKEEP_OVERRIDE_RANGES = {'retainerTanks': UPKEEP_RANGES['upkeepRetainerTanks'],
+                          'bagStacks': UPKEEP_RANGES['upkeepBagStacks']}
+
+
 def _is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
 
@@ -17,7 +27,7 @@ def _is_positive(v):
 
 
 def settings_error(settings):
-    """Returns why `settings` cannot be stored, or None. All keys are required so the plugin can decode it."""
+    """Returns why `settings` cannot be stored, or None. All keys are required so the plugin can decode it, except the upkeep ones (optional: older documents lack them)."""
     if not isinstance(settings, dict):
         return 'Settings must be a JSON object'
     for field in ('targetTanks', 'targetKits'):
@@ -48,7 +58,30 @@ def settings_error(settings):
     name = settings.get('distributorName')
     if name is not None and not isinstance(name, str):
         return 'distributorName must be null or a string'
-    return _regional_error(settings)
+    return _upkeep_error(settings) or _regional_error(settings)
+
+
+def _in_range(v, low_high):
+    return _is_int(v) and low_high[0] <= v <= low_high[1]
+
+
+def _upkeep_error(settings):
+    for field, (low, high) in UPKEEP_RANGES.items():
+        if field in settings and not _in_range(settings[field], (low, high)):
+            return f'{field} must be a whole number from {low} to {high}'
+    overrides = settings.get('upkeepOverrides', {})
+    if not isinstance(overrides, dict):
+        return 'upkeepOverrides must be an object keyed by character content id'
+    for cid, entry in overrides.items():
+        if not (isinstance(cid, str) and cid.isascii() and cid.isdecimal()):
+            return 'upkeepOverrides keys must be character content ids'
+        if not isinstance(entry, dict):
+            return f'upkeepOverrides[{cid}] must be an object'
+        for field, (low, high) in UPKEEP_OVERRIDE_RANGES.items():
+            value = entry.get(field)
+            if value is not None and not _in_range(value, (low, high)):
+                return f'upkeepOverrides[{cid}].{field} must be null or a whole number from {low} to {high}'
+    return None
 
 
 def _regional_error(settings):

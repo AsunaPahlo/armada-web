@@ -65,6 +65,30 @@
             </div>
         </div>
         <div class="card mb-3">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-box-seam"></i> Upkeep</h5></div>
+            <div class="card-body">
+                <div class="mb-3">
+                    <label for="upkeep-retainer-tanks" class="form-label">Tanks to keep in each supplier's retainers</label>
+                    <input type="number" min="0" max="500000" step="1" class="form-control" id="upkeep-retainer-tanks">
+                    <small class="text-muted">0 turns upkeep off.</small>
+                </div>
+                <div class="mb-3">
+                    <label for="upkeep-bag-stacks" class="form-label">Stacks of tanks to keep in each supplier's bag</label>
+                    <input type="number" min="0" max="20" step="1" class="form-control" id="upkeep-bag-stacks">
+                    <small class="text-muted">A stack is 999 tanks.</small>
+                </div>
+                <div class="mb-3">
+                    <label for="bag-warn-slots" class="form-label">Warn when a supplier's bag has fewer free slots than</label>
+                    <input type="number" min="0" max="140" step="1" class="form-control" id="bag-warn-slots">
+                </div>
+                <div>
+                    <label for="upkeep-timeout" class="form-label">Upkeep timeout per supplier (minutes)</label>
+                    <input type="number" min="5" max="240" step="1" class="form-control" id="upkeep-timeout">
+                </div>
+                <small class="text-muted d-block mt-2">A supplier's own override (in the table) wins over these.</small>
+            </div>
+        </div>
+        <div class="card mb-3">
             <div class="card-header"><h5 class="mb-0"><i class="bi bi-truck"></i> Distributors</h5></div>
             <div class="card-body">
                 <ul class="list-group list-group-flush mb-2" id="distributor-list">
@@ -142,14 +166,16 @@
                             <th class="text-center">Distributor</th>
                             <th>Tank target</th>
                             <th>Kit target</th>
+                            <th title="Suppliers only">Upkeep retainer tanks</th>
+                            <th title="Suppliers only">Upkeep bag stacks</th>
                         </tr>
                         </thead>
                         <tbody id="settings-rows">
-                        <tr><td colspan="9" class="text-center text-muted py-4">Loading…</td></tr>
+                        <tr><td colspan="11" class="text-center text-muted py-4">Loading…</td></tr>
                         </tbody>
                     </table>
                 </div>
-                <small class="text-muted d-block px-3 py-2">Leave a target blank to use the global one. Friend
+                <small class="text-muted d-block px-3 py-2">Leave a target blank to use the global one; the upkeep overrides are for suppliers only. Friend
                     (external) accounts are never suppliers and are only restocked when ticked on the Restock page.</small>
             </div>
         </div>

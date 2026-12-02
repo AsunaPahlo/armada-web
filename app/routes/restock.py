@@ -17,7 +17,7 @@ from app.routes.restock_ws import get_relay, get_restock_scheduler, get_runner
 from app.services.restock.relay import JobRejected, page_progress
 from app.services.restock import selection
 from app.services.restock.selection import character_rows, select_included, supply_check
-from app.services.restock.settings import settings_error, with_regional_defaults
+from app.services.restock.settings import UPKEEP_DEFAULTS, settings_error, with_regional_defaults
 from app.utils.csrf import csrf_required
 
 restock_bp = Blueprint('restock', __name__)
@@ -54,7 +54,8 @@ def _feature_enabled():
 
 # Shown (and used for the rows) until settings are stored; the plugin's own defaults.
 DEFAULT_SETTINGS = {'targetTanks': 0, 'targetKits': 0, 'included': [], 'suppliers': [], 'overrides': {},
-                    'meetingAetheryteId': 8, 'stepTimeoutMinutes': 5, 'gatherTimeoutMinutes': 20}
+                    'meetingAetheryteId': 8, 'stepTimeoutMinutes': 5, 'gatherTimeoutMinutes': 20,
+                    **UPKEEP_DEFAULTS}
 RECENT_RUNS = 20
 SETTINGS_KEYS = (*DEFAULT_SETTINGS, 'distributorCid', 'distributorName', 'distributors', 'travel', 'meetingWorlds')
 
@@ -235,7 +236,7 @@ def api_harbormaster(action):
 def _page_settings(settings):
     """The settings document with every content id as a string (JavaScript numbers cannot hold them)."""
     cid = settings.get('distributorCid')
-    return {**settings, 'included': [str(c) for c in settings['included']],
+    return {**UPKEEP_DEFAULTS, **settings, 'included': [str(c) for c in settings['included']],
             'suppliers': [str(c) for c in settings['suppliers']],
             'distributorCid': None if cid is None else str(cid),
             'distributorName': settings.get('distributorName'),
@@ -470,7 +471,7 @@ def revoke_key(key_id):
 def import_settings():
     """
     Stores the restock settings exported from the AutoRestock plugin and pushes them to the distributors. The
-    distributor characters and the regional settings (travel table, meeting worlds) are kept when the posted
+    distributor characters, the regional settings (travel table, meeting worlds) and the upkeep settings are kept when the posted
     document lacks them.
     """
     settings = request.get_json(silent=True)
@@ -481,7 +482,7 @@ def import_settings():
     relay = get_relay()
     with relay.lock:
         stored = relay.settings.get() or {}
-        for field in ('distributorCid', 'distributorName', 'distributors', 'travel', 'meetingWorlds'):
+        for field in ('distributorCid', 'distributorName', 'distributors', 'travel', 'meetingWorlds', *UPKEEP_DEFAULTS):
             if field not in settings and field in stored:
                 settings[field] = stored[field]
         relay.settings.put(settings, current_user.username)

@@ -236,6 +236,7 @@ PAGE_SETTINGS = {'targetTanks': 2500, 'targetKits': 1200, 'included': ['1', str(
 def test_settings_api_round_trip_and_push(admin, stocked, monkeypatch):
     """Review Focus 4: a web edit is stored (64-bit cids intact) and pushed to the connected distributor."""
     from app.models.restock import RestockKey
+    from app.services.restock.settings import UPKEEP_DEFAULTS
     from app.services.restock.stores import SettingsStore
     from app import db
     relay = stocked
@@ -261,7 +262,8 @@ def test_settings_api_round_trip_and_push(admin, stocked, monkeypatch):
     data = admin.get('/restock/api/settings').get_json()
     assert data['stored'] is True
     # With the regional fields filled in: the stored distributor is the only one, today's travel table.
-    assert data['settings'] == {**PAGE_SETTINGS, 'distributorCid': str(BIG), 'distributorName': 'Big@Cerberus',
+    # (and the upkeep defaults: the stored document is the old shape, from before upkeep existed)
+    assert data['settings'] == {**PAGE_SETTINGS, **UPKEEP_DEFAULTS, 'distributorCid': str(BIG), 'distributorName': 'Big@Cerberus',
                                 'distributors': [{'cid': str(BIG), 'name': 'Big@Cerberus', 'account': 'ThePahlos'}],
                                 'travel': {'NA': ['OCE'], 'EU': ['OCE'], 'JP': ['OCE'], 'OCE': []},
                                 'meetingWorlds': {'NA': None, 'EU': None, 'OCE': None, 'JP': None}}

@@ -25,6 +25,7 @@
             this.included = new Set();
             this.suppliers = new Set();
             this.overrides = {};    // cid -> {tanks, kits} (numbers or null)
+            this.upkeepOverrides = {}; // cid -> {retainerTanks, bagStacks} (numbers or null)
             this.distributors = []; // [{cid, name, account}] in run order
             this.distributorAccounts = new Set();  // accounts with a distributor key
             this.travel = {};       // region -> [regions it can travel to]
@@ -40,10 +41,11 @@
                 document.getElementById('aetheryte-custom').classList.toggle('d-none', aetheryte.value !== 'custom');
                 this.markDirty();
             });
-            for (const id of ['target-tanks', 'target-kits', 'aetheryte-custom', 'step-timeout', 'gather-timeout']) {
+            for (const id of ['target-tanks', 'target-kits', 'aetheryte-custom', 'step-timeout', 'gather-timeout',
+                              'upkeep-retainer-tanks', 'upkeep-bag-stacks', 'bag-warn-slots', 'upkeep-timeout']) {
                 document.getElementById(id).addEventListener('input', () => {
                     this.markDirty();
-                    if (id.startsWith('target-')) this.renderRows();
+                    if (id.startsWith('target-') || id.startsWith('upkeep-')) this.renderRows();
                 });
             }
             const table = document.getElementById('settings-rows');
@@ -70,6 +72,7 @@
             this.included = new Set(s.included);
             this.suppliers = new Set(s.suppliers);
             this.overrides = JSON.parse(JSON.stringify(s.overrides || {}));
+            this.upkeepOverrides = JSON.parse(JSON.stringify(s.upkeepOverrides || {}));
             document.getElementById('settings-not-stored').classList.toggle('d-none', data.stored);
             document.getElementById('target-tanks').value = s.targetTanks;
             document.getElementById('target-kits').value = s.targetKits;
@@ -80,6 +83,10 @@
             document.getElementById('aetheryte-custom').classList.toggle('d-none', known);
             document.getElementById('step-timeout').value = s.stepTimeoutMinutes;
             document.getElementById('gather-timeout').value = s.gatherTimeoutMinutes;
+            document.getElementById('upkeep-retainer-tanks').value = s.upkeepRetainerTanks ?? 0;
+            document.getElementById('upkeep-bag-stacks').value = s.upkeepBagStacks ?? 1;
+            document.getElementById('bag-warn-slots').value = s.bagWarnSlots ?? 10;
+            document.getElementById('upkeep-timeout').value = s.upkeepTimeoutMinutes ?? 45;
             this.distributors = (s.distributors || []).map(d => ({...d}));
             this.distributorAccounts = new Set(data.distributorAccounts || []);
             this.travel = JSON.parse(JSON.stringify(s.travel || {}));
@@ -185,6 +192,12 @@
             return isNaN(value) ? 0 : value;
         }
 
+        globalUpkeep(field) {
+            const value = wholeNumber(document.getElementById(
+                field === 'retainerTanks' ? 'upkeep-retainer-tanks' : 'upkeep-bag-stacks').value);
+            return isNaN(value) ? 0 : value;
+        }
+
         /** The row with this page's (unsaved) targets and levels. */
         effective(row) {
             const o = this.overrides[row.cid] || {};
@@ -207,7 +220,7 @@
         renderRows() {
             const body = document.getElementById('settings-rows');
             if (this.rows.length === 0) {
-                body.innerHTML = '<tr><td colspan="9" class="text-center text-muted py-4">No characters reported yet. ' +
+                body.innerHTML = '<tr><td colspan="11" class="text-center text-muted py-4">No characters reported yet. ' +
                     'Workers report their characters when they connect.</td></tr>';
                 return;
             }
@@ -219,6 +232,13 @@
                 return `<input type="number" min="0" step="1" class="form-control form-control-sm restock-override"
                     data-cid="${esc(r.cid)}" data-override="${field}" value="${value ?? ''}"
                     placeholder="${fmtNumber(globalValue)}">`;
+            };
+            const upkeep = (r, field) => {
+                if (!this.suppliers.has(r.cid)) return '<span class="text-muted small">supplier only</span>';
+                const value = (this.upkeepOverrides[r.cid] || {})[field];
+                return `<input type="number" min="0" step="1" class="form-control form-control-sm restock-override"
+                    data-cid="${esc(r.cid)}" data-upkeep="${field}" value="${value ?? ''}"
+                    placeholder="${fmtNumber(this.globalUpkeep(field))}">`;
             };
             body.innerHTML = shown.map(r => `<tr>
                 <td>${esc(r.name)} <span class="text-muted small">@${esc(r.homeWorld)}</span>
@@ -238,8 +258,10 @@
                         : 'disabled title="Only characters on your own accounts with a client key"'}></td>
                 <td>${override(r, 'tanks', this.globalTarget('tanks'))}</td>
                 <td>${override(r, 'kits', this.globalTarget('kits'))}</td>
+                <td>${upkeep(r, 'retainerTanks')}</td>
+                <td>${upkeep(r, 'bagStacks')}</td>
             </tr>`).join('') ||
-                '<tr><td colspan="9" class="text-center text-muted py-4">No characters match the filters.</td></tr>';
+                '<tr><td colspan="11" class="text-center text-muted py-4">No characters match the filters.</td></tr>';
         }
 
         onTableChange(e) {
@@ -268,6 +290,20 @@
                 entry[el.dataset.override] = value;
                 if (entry.tanks === null && entry.kits === null) delete this.overrides[cid];
                 else this.overrides[cid] = entry;
+            } else if (el.dataset.upkeep) {
+                const field = el.dataset.upkeep;
+                const max = field === 'retainerTanks' ? 500000 : 20;
+                const text = el.value.trim();
+                const value = text === '' ? null : wholeNumber(text);
+                if (Number.isNaN(value) || (value !== null && value > max)) {
+                    el.classList.add('is-invalid');
+                    return;
+                }
+                el.classList.remove('is-invalid');
+                const entry = {retainerTanks: null, bagStacks: null, ...(this.upkeepOverrides[cid] || {})};
+                entry[field] = value;
+                if (entry.retainerTanks === null && entry.bagStacks === null) delete this.upkeepOverrides[cid];
+                else this.upkeepOverrides[cid] = entry;
             }
             this.markDirty();
             this.renderRows();
@@ -284,9 +320,12 @@
 
         /** The full document to store, or a message saying what is wrong. */
         document() {
-            const number = (id, label, min) => {
+            const number = (id, label, min, max) => {
                 const value = wholeNumber(document.getElementById(id).value);
-                if (isNaN(value) || value < min) throw new Error(`${label} must be a whole number of at least ${min}`);
+                if (isNaN(value) || value < min || (max !== undefined && value > max)) {
+                    throw new Error(max === undefined ? `${label} must be a whole number of at least ${min}`
+                        : `${label} must be a whole number from ${min} to ${max}`);
+                }
                 return value;
             };
             const aetheryte = document.getElementById('aetheryte').value;
@@ -300,6 +339,11 @@
                     ? number('aetheryte-custom', 'The aetheryte id', 1) : parseInt(aetheryte, 10),
                 stepTimeoutMinutes: number('step-timeout', 'Step timeout', 1),
                 gatherTimeoutMinutes: number('gather-timeout', 'Gather timeout', 1),
+                upkeepRetainerTanks: number('upkeep-retainer-tanks', 'Upkeep retainer tanks', 0, 500000),
+                upkeepBagStacks: number('upkeep-bag-stacks', 'Upkeep bag stacks', 0, 20),
+                bagWarnSlots: number('bag-warn-slots', 'Bag warning slots', 0, 140),
+                upkeepTimeoutMinutes: number('upkeep-timeout', 'Upkeep timeout', 5, 240),
+                upkeepOverrides: this.upkeepOverrides,
                 distributors: this.distributors,
                 travel: this.travel,
                 meetingWorlds: this.meetingWorlds,
