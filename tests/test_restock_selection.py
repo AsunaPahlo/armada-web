@@ -103,7 +103,7 @@ def test_supply_check_sums():
     check = supply_check(rows, {1, 2})
     assert check == {'needTanks': 600, 'needKits': 110, 'supplierTanks': 3000, 'supplierKits': 250,
                      'buyableTanks': 0, 'fcCredits': 0, 'keptTanks': 0, 'keptKits': 0, 'retainersCounted': 0,
-                     'suppliers': 1, 'lowBagSuppliers': 0}
+                     'suppliers': 1, 'lowBagSuppliers': 0, 'bagWarnSlots': 10}
 
 
 def test_supply_check_suppliers_with_submarines_keep_their_own_target():
@@ -233,3 +233,5 @@ def test_supply_check_counts_low_bag_suppliers():
     settings = _settings(suppliers=[1, 2, 4], bagWarnSlots=10)
     rows = character_rows(accounts, settings, external={'ext'}, online=set())
     assert supply_check(rows, set())['lowBagSuppliers'] == 1   # only the non-external supplier below the threshold
+    assert supply_check(rows, set(), bag_warn_slots=7)['bagWarnSlots'] == 7
+    assert supply_check(rows, set())['bagWarnSlots'] == 10

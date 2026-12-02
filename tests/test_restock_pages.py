@@ -110,7 +110,7 @@ def test_state_api_contents(admin, stocked):
     # the supplier has submarines: it keeps its own 1000/500 target
     assert data['supply'] == {'needTanks': 400, 'needKits': 400, 'supplierTanks': 9000, 'supplierKits': 3500,
                               'buyableTanks': 0, 'fcCredits': 0, 'keptTanks': 1000, 'keptKits': 500,
-                              'retainersCounted': 0, 'suppliers': 1, 'lowBagSuppliers': 0}
+                              'retainersCounted': 0, 'suppliers': 1, 'lowBagSuppliers': 0, 'bagWarnSlots': 10}
     assert len(data['runs']) == 20 and data['runs'][0]['reason'] == 'manual:21'
     assert data['runs'][0]['outcomes'][0]['cid'] == str(BIG)
 

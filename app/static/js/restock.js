@@ -273,7 +273,7 @@
             if (showStrip && p.ended) this.stripTimer = setTimeout(() => this.renderProgress(), STRIP_LINGER_MS - endedAgo);
             if (!p) return;
             const outcomes = p.outcomes || {};
-            const isUpkeepJob = p.kind === 'upkeep';
+            const isUpkeep = p.kind === 'upkeep';
             const log = p.log || [];
             const plan = p.plan || [];
             const planned = new Set(plan.map(c => c.cid));
@@ -284,11 +284,11 @@
             // A character that got something counts as served, even when it was only partly filled
             const gotSome = o => o.tanksAfter > o.tanksBefore || o.kitsAfter > o.kitsBefore;
             // An upkeep outcome has no skipReason: its note says why a supplier was not finished
-            const served = isUpkeepJob
+            const served = isUpkeep
                 ? rows.filter(c => outcomes[c.cid] && !outcomes[c.cid].note).length
                 : rows.filter(c => outcomes[c.cid] && (!outcomes[c.cid].skipReason || gotSome(outcomes[c.cid])))
                     .length;
-            const skipped = isUpkeepJob
+            const skipped = isUpkeep
                 ? rows.filter(c => outcomes[c.cid] && outcomes[c.cid].note).length
                 : rows.filter(c => outcomes[c.cid] && outcomes[c.cid].skipReason && !gotSome(outcomes[c.cid]))
                     .length;
@@ -296,7 +296,7 @@
             const given = {tanks: 0, kits: 0};
             const bought = {tanks: 0, entrusted: 0};
             for (const o of Object.values(outcomes)) {
-                if (isUpkeepJob) {
+                if (isUpkeep) {
                     bought.tanks += Number(o.bought) || 0;
                     bought.entrusted += Number(o.entrusted) || 0;
                     continue;
@@ -310,7 +310,6 @@
                 need.kits += c.needKits || 0;
             }
 
-            const isUpkeep = p.kind === 'upkeep';
             const kind = p.kind === 'refresh' ? 'Refresh' : isUpkeep ? 'Upkeep' : 'Run';
             document.getElementById('progress-run-table').classList.toggle('d-none', isUpkeep);
             document.getElementById('progress-upkeep-table').classList.toggle('d-none', !isUpkeep);
@@ -354,8 +353,8 @@
             bar.classList.toggle('progress-bar-striped', !p.ended);
             bar.classList.toggle('progress-bar-animated', !p.ended);
             document.getElementById('progress-bar-wrap').setAttribute('aria-valuenow', String(pct));
-            document.getElementById('progress-totals').textContent = isUpkeepJob
-                ? `Bought ${fmtNumber(bought.tanks)} tanks · entrusted ${fmtNumber(bought.entrusted)}`
+            document.getElementById('progress-totals').textContent = isUpkeep
+                ? `Bought ${fmtNumber(bought.tanks)} tanks Â· entrusted ${fmtNumber(bought.entrusted)}`
                 : plan.length
                 ? `Tanks given ${fmtNumber(given.tanks)} / ${fmtNumber(need.tanks)} Â· ` +
                   `kits given ${fmtNumber(given.kits)} / ${fmtNumber(need.kits)}`
@@ -380,16 +379,14 @@
                     : `<span class="text-muted">${esc(latest || 'Waiting for the distributor\'s planâ€¦')}</span>`;
             current.title = latest;
             const body = document.getElementById('progress-rows');
-            if (isUpkeepJob) {
+            if (isUpkeep) {
+                body.innerHTML = '';
                 document.getElementById('progress-upkeep-rows').innerHTML = rows.length === 0
                     ? `<tr><td colspan="7" class="text-center text-muted py-3">${
                         p.ended && p.stoppedReason ? `Stopped before any supplier was upkept: ${esc(p.stoppedReason)}`
-                        : p.ended ? 'No suppliers were upkept.' : 'Waiting for the distributor\'s plan…'}</td></tr>`
+                        : p.ended ? 'No suppliers were upkept.' : 'Waiting for the distributor\'s planâ€¦'}</td></tr>`
                     : rows.map(c => RestockPage.upkeepRowHtml(outcomes[c.cid] || {cid: c.cid, nameWorld: c.nameWorld},
                         Boolean(outcomes[c.cid]), p.ended)).join('');
-            }
-            if (isUpkeepJob) {
-                body.innerHTML = '';
             } else if (rows.length === 0) {
                 body.innerHTML = `<tr><td colspan="4" class="text-center text-muted py-3">${
                     p.ended && p.stoppedReason ? `Stopped before any character was planned: ${esc(p.stoppedReason)}`
@@ -470,9 +467,8 @@
                 ` (${fmtNumber(hold.bagTanks)} held + ${fmtNumber(hold.buyable)} buyable with ` +
                 `${fmtNumber(s.fcCredits || 0)} FC credits${hold.keptTanks ? ` âˆ’ ${fmtNumber(hold.keptTanks)} kept` : ''})` +
                 ` / <strong>${fmtNumber(hold.kits)}</strong> kits${esc(retainers)}${esc(kept)}` +
-                (lowBag > 0 ? ` · ${fmtNumber(lowBag)} supplier${lowBag === 1 ? ' has' : 's have'} fewer than ` +
-                    `${fmtNumber(this.state.settings && this.state.settings.bagWarnSlots !== undefined
-                        ? this.state.settings.bagWarnSlots : 10)} free bag slots` : '');
+                (lowBag > 0 ? ` Â· ${fmtNumber(lowBag)} supplier${lowBag === 1 ? ' has' : 's have'} fewer than ` +
+                    `${fmtNumber(s.bagWarnSlots ?? 10)} free bag slots` : '');
             document.getElementById('supply-warning').classList.toggle(
                 'd-none', need.tanks <= totalTanks && need.kits <= hold.kits && lowBag === 0);
             this.renderStatus();
@@ -712,7 +708,7 @@
 
         /** One supplier's upkeep outcome as a table row; started: the outcome is in, ended: the job is over. */
         static upkeepRowHtml(o, started, ended) {
-            const num = v => (started ? fmtNumber(v) : '—');
+            const num = v => (started ? fmtNumber(v) : 'â€”');
             const note = !started ? `<span class="text-muted">${ended ? 'not served' : 'waiting'}</span>`
                 : o.note ? `<span class="text-warning">${esc(o.note)}</span>` : '<span class="text-muted">done</span>';
             return `<tr>

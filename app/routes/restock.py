@@ -145,7 +145,8 @@ def api_state():
             'starting': runner.busy,
             'accounts': _accounts(rows, restock),
             'rows': [_page_row(r, restock) for r in rows],
-            'supply': supply_check(rows, select_included(rows), stock),
+            'supply': supply_check(rows, select_included(rows), stock,
+                                   {**UPKEEP_DEFAULTS, **(relay.settings.get() or {})}['bagWarnSlots']),
             'harbormaster': relay.harbormaster_view(),
         }
     runs = RestockRun.query.order_by(RestockRun.ended_at.desc(), RestockRun.id.desc()).limit(RECENT_RUNS).all()

@@ -76,12 +76,13 @@ def select_for_schedule(rows, mode, forecast_days, fc_days_by_cid):
 CREDITS_PER_TANK = 100  # FC credit shop price of a ceruleum tank (the plugin's TankPurchase.CreditsPerTank)
 
 
-def supply_check(rows, selection, stock=None):
+def supply_check(rows, selection, stock=None, bag_warn_slots=10):
     """What the selection needs to reach its targets, against what the suppliers can hand over.
 
     Tanks: what suppliers hold in their bags plus what their FCs' credits can buy (each FC once, since suppliers
     in one FC share its credits). Kits: bags, or bags plus retainers where the Armada plugin reports the supplier
     (`stock`, from supplier_stock(); a reported total below the bag count is stale, so the bags win).
+    bagWarnSlots echoes the threshold the rows' bagWarning used (the page words its warning with it).
     A supplier with submarines keeps its own target (the plugin never hands that over): its kits count only above
     its kit target, and keptTanks is what all such suppliers keep (subtracted from the tank total on the page)."""
     stock = stock or {}
@@ -119,6 +120,7 @@ def supply_check(rows, selection, stock=None):
         'retainersCounted': counted,
         'suppliers': len(suppliers),
         'lowBagSuppliers': sum(1 for r in suppliers if r['bagWarning']),
+        'bagWarnSlots': bag_warn_slots,
     }
 
 
