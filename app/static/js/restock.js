@@ -250,10 +250,10 @@
             document.getElementById('btn-refresh').disabled = active || !online.distributor;
             document.getElementById('btn-refresh').title = online.distributor
                 ? 'Ask every account to report its stock' : 'Refresh needs the distributor to be connected';
-            document.getElementById('btn-upkeep').disabled = active || !online.distributor;
-            document.getElementById('btn-upkeep').title = online.distributor
-                ? 'Have the distributor buy tanks into the suppliers\' retainers and keep their bag stacks'
-                : 'Upkeep needs the distributor to be connected';
+            // Like Run: the distributor is launched when it is not connected.
+            document.getElementById('btn-upkeep').disabled = active;
+            document.getElementById('btn-upkeep').title =
+                'Have the distributor buy tanks into the suppliers\' retainers and keep their bag stacks';
             document.getElementById('btn-abort').disabled = !active;
         }
 
@@ -717,7 +717,7 @@
                 <td class="text-end">${num(o.entrusted)}</td>
                 <td class="text-end">${num(o.bagTanks)}</td>
                 <td class="text-end">${num(o.retainerTanks)}</td>
-                <td class="text-end">${num(o.creditsLeft)}</td>
+                <td class="text-end">${o.creditsLeft == null ? '—' : num(o.creditsLeft)}</td>
                 <td>${note}</td>
             </tr>`;
         }

@@ -120,6 +120,7 @@ def test_own_account_suppliers_without_other_distributor_get_armada_outcome(stor
     assert stored.job is None
     outcomes = {o['cid']: o for o in stored.last_report['report']['outcomes']}
     assert outcomes[6]['note'] == OWN and outcomes[6]['bought'] == 0 and outcomes[6]['nameWorld'] == 'Six@Moogle'
+    assert outcomes[6]['creditsLeft'] is None  # the credit shop was never opened: unknown, not 0
     assert outcomes[8]['note'] == 'no credits'
 
 
@@ -159,6 +160,27 @@ def test_upkeep_outcome_and_report_end_job_and_store_history(stored, io, keys, d
     assert [o['cid'] for o in stored_report['outcomes']] == [5, 8]
     assert stored_report['outcomes'][1]['note'] == 'retainers full'
     assert notes == [('Supplier upkeep finished: 1 done, 1 with notes', 'info')]
+
+
+def test_upkeep_unknown_credits_left_round_trips_as_none(stored, io, keys, db):
+    from app.models.restock import RestockRun
+    from app.routes.restock_ws import RunHistory
+    stored.on_job_end(RunHistory(lambda message, severity='info': None))
+    stored.settings.put({**SETTINGS, 'distributors': [EU_DIST], 'suppliers': [5, 8]}, 'admin')
+    connect(stored, 'd1', keys['dist'])
+    stored.begin_upkeep('manual:admin')
+    unknown = {**upkeep(5, 'Five@Moogle', note='needs AllaganTools', bought=0), 'creditsLeft': None}
+    msg(stored, 'd1', 'armada', {'type': 'upkeep_outcome', 'outcome': unknown}, id='o1')
+    assert stored.progress['outcomes'][5]['creditsLeft'] is None
+    for bad in ({**upkeep(8, 'x'), 'creditsLeft': -1}, {**upkeep(8, 'x'), 'creditsLeft': 'x'},
+                {k: v for k, v in upkeep(8, 'x').items() if k != 'creditsLeft'}):
+        msg(stored, 'd1', 'armada', {'type': 'upkeep_outcome', 'outcome': bad}, id='o2')
+    assert 8 not in stored.progress['outcomes']
+    report(stored, 'd1', [unknown, upkeep(8, 'Eight@Gilgamesh')])
+    assert stored.job is None
+    [run] = RestockRun.query.all()
+    outcomes = {o['cid']: o for o in run.to_dict(include_report=True)['report']['outcomes']}
+    assert outcomes[5]['creditsLeft'] is None and outcomes[8]['creditsLeft'] == 1234
 
 
 def test_upkeep_refused_while_job_running_and_in_maintenance(stored, io, keys):

@@ -168,14 +168,16 @@ def _valid_outcome(o):
             and 'skipReason' in o and (o['skipReason'] is None or isinstance(o['skipReason'], str)))
 
 
-UPKEEP_COUNTS = ('bought', 'entrusted', 'withdrawn', 'bagTanks', 'retainerTanks', 'creditsLeft')
-UPKEEP_KEYS = ('cid', 'nameWorld', *UPKEEP_COUNTS, 'note')
+UPKEEP_COUNTS = ('bought', 'entrusted', 'withdrawn', 'bagTanks', 'retainerTanks')
+UPKEEP_KEYS = ('cid', 'nameWorld', *UPKEEP_COUNTS, 'creditsLeft', 'note')
 
 
 def _valid_upkeep_outcome(o):
-    """One upkeep_outcome: {cid, nameWorld, the UPKEEP_COUNTS, note (None when done, else why it stopped)}."""
+    """One upkeep_outcome: {cid, nameWorld, the UPKEEP_COUNTS, creditsLeft (None when unknown: the credit shop was
+    not opened), note (None when done, else why it stopped)}."""
     return (isinstance(o, dict) and _is_int(o.get('cid'), 0, 2 ** 64 - 1) and isinstance(o.get('nameWorld'), str)
             and all(_is_int(o.get(k), 0, 2 ** 31 - 1) for k in UPKEEP_COUNTS)
+            and 'creditsLeft' in o and (o['creditsLeft'] is None or _is_int(o['creditsLeft'], 0, 2 ** 31 - 1))
             and (o.get('note') is None or isinstance(o['note'], str)))
 
 
@@ -653,7 +655,7 @@ class RestockRelay:
         name = f"{c.get('name', '?')}@{c.get('homeWorld', '?')}"
         if job.kind == 'upkeep':
             outcome = {'cid': cid, 'nameWorld': name, 'bought': 0, 'entrusted': 0, 'withdrawn': 0,
-                       'bagTanks': tanks, 'retainerTanks': 0, 'creditsLeft': 0, 'note': reason}
+                       'bagTanks': tanks, 'retainerTanks': 0, 'creditsLeft': None, 'note': reason}
         else:
             outcome = {'cid': cid, 'nameWorld': name, 'tanksBefore': tanks, 'kitsBefore': kits, 'tanksAfter': tanks,
                        'kitsAfter': kits, 'skipReason': reason}
