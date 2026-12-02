@@ -470,7 +470,8 @@
                 (lowBag > 0 ? ` · ${fmtNumber(lowBag)} supplier${lowBag === 1 ? ' has' : 's have'} fewer than ` +
                     `${fmtNumber(s.bagWarnSlots ?? 10)} free bag slots` : '');
             document.getElementById('supply-warning').classList.toggle(
-                'd-none', need.tanks <= totalTanks && need.kits <= hold.kits && lowBag === 0);
+                'd-none', need.tanks <= totalTanks && need.kits <= hold.kits);
+            document.getElementById('bag-warning').classList.toggle('d-none', lowBag === 0);
             this.renderStatus();
         }
 
