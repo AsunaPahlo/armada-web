@@ -152,7 +152,7 @@ class RestockRun(db.Model):
         return data
 
 
-SCHEDULE_MODES = ('included', 'forecast')
+SCHEDULE_MODES = ('included', 'forecast', 'upkeep')  # upkeep: supplier upkeep, no character selection
 _TIME_RE = re.compile(r'^([01]\d|2[0-3]):[0-5]\d$')
 
 

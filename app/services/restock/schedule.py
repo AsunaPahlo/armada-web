@@ -96,6 +96,10 @@ class RestockScheduler:
         if self._runner.busy:
             logger.info(f'Scheduled restock "{entry.name}" skipped: a run is in progress')
             return
+        if entry.mode == 'upkeep':
+            ok, message = self._runner.start_upkeep(reason=f'schedule:{entry.name}', unattended=True)
+            logger.info(f'Scheduled upkeep "{entry.name}" {"started" if ok else "skipped"}: {message}')
+            return
         rows = self._rows()
         fc_days = self._fc_days() if entry.mode == 'forecast' else {}
         cids = select_for_schedule(rows, entry.mode, entry.forecast_days, fc_days)

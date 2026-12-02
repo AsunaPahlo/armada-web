@@ -416,6 +416,7 @@
                 <td class="font-monospace">${esc(e.time)}</td>
                 <td>${e.mode === 'forecast'
                     ? `<span class="badge bg-warning text-dark">forecast</span> <span class="small">due within ${e.forecast_days} d</span>`
+                    : e.mode === 'upkeep' ? '<span class="badge bg-primary">upkeep</span> <span class="small">suppliers</span>'
                     : '<span class="badge bg-success">included</span>'}</td>
                 <td class="small">${e.next_fire_host ? esc(e.next_fire_host) : '—'}</td>
                 <td class="text-end text-nowrap">

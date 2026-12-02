@@ -30,6 +30,10 @@ class FakeRunner:
                            'unattended': unattended})
         return self.result
 
+    def start_upkeep(self, reason, unattended=False):
+        self.calls.append({'upkeep': True, 'reason': reason, 'unattended': unattended})
+        return self.result
+
 
 def entry(db, name='Nightly', days=(0, 2), time='03:30', mode='included', forecast_days=None, enabled=True):
     from app.models.restock import RestockScheduleEntry
@@ -191,3 +195,27 @@ def test_init_restock_scheduler_wires_rows_and_syncs(app, db, relay):
     assert sorted(j.id for j in aps.get_jobs()) == sorted([f'restock-{e.id}', 'restock_harbormaster_watch'])
     made.fire(e.id)
     assert app.extensions[RUNNER_EXTENSION].calls[0]['cids'] == {1}
+
+
+def test_schedule_upkeep_entry_starts_upkeep(app, db):
+    e = entry(db, 'Suppliers', mode='upkeep')
+    sched, _, runner = make(app, rows=[row(1)])
+    sched.fire(e.id)
+    assert runner.calls == [{'upkeep': True, 'reason': 'schedule:Suppliers', 'unattended': True}]
+
+
+def test_schedule_upkeep_entry_skips_when_runner_busy(app, db):
+    e = entry(db, mode='upkeep')
+    sched, _, runner = make(app)
+    runner.busy = True
+    sched.fire(e.id)
+    assert runner.calls == []
+
+
+def test_schedule_accepts_upkeep_mode(app, db):
+    from app.models.restock import RestockScheduleEntry
+    good = {'name': 'Up', 'days': [1], 'time': '04:00', 'mode': 'upkeep'}
+    e, error = RestockScheduleEntry.from_dict(good)
+    assert error is None and e.mode == 'upkeep' and e.forecast_days is None
+    e, error = RestockScheduleEntry.from_dict({**good, 'forecast_days': 5})
+    assert error is None and e.forecast_days is None
