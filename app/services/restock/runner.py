@@ -372,6 +372,8 @@ class RestockRunner:
             self._send_alert(message)
         with relay.lock:
             self._launching = False  # before the relay moves on: the next section may need a launch too
+            if relay.status == (f'Launching the distributor client ({account})', True):
+                relay.set_status('', False)  # however it went: the client (if any) reports its own status now
             if not alive():
                 return  # the run ended meanwhile; its end closes what was launched
             if outcome == 'start':

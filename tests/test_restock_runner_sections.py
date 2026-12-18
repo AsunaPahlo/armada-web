@@ -102,6 +102,7 @@ def test_runner_later_section_launch_refused_skips_section(runner, stored, io, k
     assert launcher_commands(io).count(('restock_end', None)) == 1
     assert ('close', 'Main2') not in launcher_commands(io)
     assert any('section 2' in n for n, _ in notes)
+    assert stored.status == ('', False)  # no spinner left "Launching the distributor client" after the run
 
 
 def test_runner_section_client_never_connects_is_closed_and_skipped(runner, stored, io, keys, script, launcher):
@@ -197,3 +198,4 @@ def test_runner_abort_while_section_client_launching_closes_it(runner, stored, i
     assert _restock_end_after(io, 'close', 'Main2')
     assert launcher_commands(io).count(('restock_end', None)) == 1
     assert not runner.busy
+    assert stored.status == ('', False)  # the abort clears "Launching the distributor client"
