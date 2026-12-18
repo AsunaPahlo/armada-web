@@ -221,3 +221,14 @@ def test_start_run_still_sent_when_supplier_stock_fails(wired, io):
     wired.begin_run({1}, 'manual:admin')
     [start] = io.bodies('d1', 'start_run')
     assert 'supplierStock' not in start
+
+
+def test_revoked_external_key_no_longer_makes_its_account_a_friend(wired, io, keys):
+    from app import db
+    from app.models.restock import RestockKey
+    friend = RestockKey.query.filter_by(account='FriendAcct').one()
+    friend.revoke()
+    db.session.add(RestockKey.create('Friend own', 'worker', 'FriendAcct', False, 'admin')[0])
+    db.session.commit()
+    msg(wired, 'd1', 'armada', {'type': 'request_run'})
+    assert 'FriendAcct' in wired.job.accounts

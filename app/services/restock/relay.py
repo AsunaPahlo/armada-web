@@ -1293,7 +1293,8 @@ class RestockRelay:
 
     @staticmethod
     def _external_accounts():
-        return {k.account for k in RestockKey.query.filter_by(role='worker', external=True).all()}
+        # A revoked key no longer counts: revoking a friend's key and adding an own one makes the account an own one
+        return {k.account for k in RestockKey.query.filter_by(role='worker', external=True, revoked_at=None).all()}
 
     def _snapshot(self):
         external = self._external_accounts()
